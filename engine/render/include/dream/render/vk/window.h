@@ -104,6 +104,19 @@ public:
     // Relative mouse capture for mouse aim (dreamcomp). Alt+M toggles when bindings().mouse_aim.
     void set_relative_mouse(bool on) noexcept;
     bool relative_mouse() const noexcept { return relative_mouse_; }
+    // Raw mouse-aim delta + gamepad right stick for twin-stick / independent turret ports
+    // (dreamcomp). When `set_mouse_to_stick(false)` is set, mouse motion no longer blends into
+    // `PadControl::Stick*`, leaving the left stick solely to WASD / left analogue.
+    struct AimState {
+        float mouse_dx = 0.0f;
+        float mouse_dy = 0.0f;
+        float rstick_x = 0.0f;
+        float rstick_y = 0.0f;
+        int mouse_sensitivity = 50;
+        bool mouse_aim_active = false;
+    };
+    void set_mouse_to_stick(bool on) noexcept { mouse_to_stick_ = on; }
+    AimState consume_aim() noexcept;
     // Refresh rate of the display the window is on, in Hz; 0 when unknown (dreamcomp).
     float refresh_rate() const noexcept;
     // The display's vblank grid (dreamcomp): the time of a recent vblank and the refresh period,
@@ -263,8 +276,12 @@ private:
     std::uint32_t mouse_buttons_ = 0;
     float mouse_dx_ = 0.0f, mouse_dy_ = 0.0f;
     float mouse_stick_x_ = 0.0f, mouse_stick_y_ = 0.0f;
+    float aim_mouse_dx_ = 0.0f, aim_mouse_dy_ = 0.0f;
+    float aim_rstick_x_ = 0.0f, aim_rstick_y_ = 0.0f;
     bool relative_mouse_ = false;
     bool mouse_aim_enabled_ = true;
+    bool mouse_to_stick_ = true;
+    bool aim_mouse_active_ = false;
     PresentMode wanted_present_ = PresentMode::Fifo;
     PresentPath wanted_path_ = PresentPath::Auto;
     std::unique_ptr<DxgiPresenter> dxgi_;  // set when presenting through DXGI (dreamcomp)

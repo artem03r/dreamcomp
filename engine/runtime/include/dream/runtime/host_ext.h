@@ -86,6 +86,17 @@ public:
     }
 };
 
+// Independent twin-stick / mouselook aim state consumed by ports that drive their own camera or
+// turret directly rather than routing mouse motion through the left analogue stick (dreamcomp).
+struct AimInput {
+    float mouse_dx = 0.0f;
+    float mouse_dy = 0.0f;
+    float rstick_x = 0.0f;
+    float rstick_y = 0.0f;
+    int mouse_sensitivity = 50;
+    bool mouse_aim_active = false;
+};
+
 // What an overlay may ask of the running launcher. Set by the launcher once its window is open;
 // empty otherwise (headless), so callers check before calling.
 struct HostControls {
@@ -108,6 +119,11 @@ struct HostControls {
     // then calls reload_bindings so the game uses them at once.
     std::function<std::string()> bindings_path;
     std::function<void()> reload_bindings;
+    // Twin-stick / independent turret mouselook (dreamcomp): ports that read `consume_aim()` can
+    // turn off the window's fallback mouse-to-left-stick blending so WASD steers the body while
+    // mouse / right stick aims independently.
+    std::function<void(bool)> set_mouse_to_stick;
+    std::function<AimInput()> consume_aim;
 };
 
 inline HostControls& host_controls() {

@@ -2399,6 +2399,12 @@ int main(int argc, char** argv) {
             hc.set_render_scale = [lp](unsigned sc) { lp->want_scale = std::clamp(sc, 1u, 8u); };
             hc.bindings_path = [lp] { return lp->bindings_path; };
             hc.reload_bindings = [lp] { lp->load_bindings(); };
+            hc.set_mouse_to_stick = [lp](bool on) { lp->window.set_mouse_to_stick(on); };
+            hc.consume_aim = [lp] {
+                const auto a = lp->window.consume_aim();
+                return dream::host::AimInput{a.mouse_dx, a.mouse_dy, a.rstick_x, a.rstick_y,
+                                             a.mouse_sensitivity, a.mouse_aim_active};
+            };
             hc.set_volume = [&volume_percent](float v) {
                 volume_percent = static_cast<int>(std::clamp(v, 0.0f, 1.0f) * 100.0f + 0.5f);
             };

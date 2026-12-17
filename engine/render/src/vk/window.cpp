@@ -597,6 +597,11 @@ bool Window::poll() {
                 mouse_dy_ = 0.0f;
                 mouse_stick_x_ = 0.0f;
                 mouse_stick_y_ = 0.0f;
+                aim_mouse_dx_ = 0.0f;
+                aim_mouse_dy_ = 0.0f;
+                aim_rstick_x_ = 0.0f;
+                aim_rstick_y_ = 0.0f;
+                aim_mouse_active_ = false;
                 break;
             case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
                 if (capturing_ && !captured_this_poll) {
@@ -661,14 +666,25 @@ bool Window::poll() {
         mouse_dy_ = 0.0f;
         mouse_stick_x_ = 0.0f;
         mouse_stick_y_ = 0.0f;
+        aim_mouse_dx_ = 0.0f;
+        aim_mouse_dy_ = 0.0f;
+        aim_mouse_active_ = false;
     } else {
-        const float decay = std::exp(-dt * 18.0f);
-        const float sens =
-            0.008f + (static_cast<float>(std::clamp(bindings_.mouse_sensitivity, 1, 100)) /
-                      100.0f) *
-                         0.042f;
-        mouse_stick_x_ = std::clamp(mouse_stick_x_ * decay + mouse_dx_ * sens, -1.0f, 1.0f);
-        mouse_stick_y_ = std::clamp(mouse_stick_y_ * decay + mouse_dy_ * sens, -1.0f, 1.0f);
+        aim_mouse_dx_ += mouse_dx_;
+        aim_mouse_dy_ += mouse_dy_;
+        aim_mouse_active_ = true;
+        if (mouse_to_stick_) {
+            const float decay = std::exp(-dt * 18.0f);
+            const float sens =
+                0.008f + (static_cast<float>(std::clamp(bindings_.mouse_sensitivity, 1, 100)) /
+                          100.0f) *
+                             0.042f;
+            mouse_stick_x_ = std::clamp(mouse_stick_x_ * decay + mouse_dx_ * sens, -1.0f, 1.0f);
+            mouse_stick_y_ = std::clamp(mouse_stick_y_ * decay + mouse_dy_ * sens, -1.0f, 1.0f);
+        } else {
+            mouse_stick_x_ = 0.0f;
+            mouse_stick_y_ = 0.0f;
+        }
         mouse_dx_ = 0.0f;
         mouse_dy_ = 0.0f;
     }
@@ -676,6 +692,22 @@ bool Window::poll() {
         mouse_buttons_ = 0;
 
     const float dead = static_cast<float>(bindings_.deadzone_percent) / 100.0f;
+    if (!game_input_blocked_ && !capturing_ && !pads_.empty() && pads_[0]) {
+        SDL_Gamepad* const p0 = pads_[0];
+        auto sample_right_axis = [p0, dead](SDL_GamepadAxis ax) noexcept {
+            const float raw = static_cast<float>(SDL_GetGamepadAxis(p0, ax)) / 32767.0f;
+            const float mag = std::fabs(raw);
+            if (mag <= dead || dead >= 0.99f)
+                return 0.0f;
+            const float scaled = std::min(1.0f, (mag - dead) / (1.0f - dead));
+            return raw < 0.0f ? -scaled : scaled;
+        };
+        aim_rstick_x_ = sample_right_axis(SDL_GAMEPAD_AXIS_RIGHTX);
+        aim_rstick_y_ = sample_right_axis(SDL_GAMEPAD_AXIS_RIGHTY);
+    } else {
+        aim_rstick_x_ = 0.0f;
+        aim_rstick_y_ = 0.0f;
+    }
     for (unsigned p = 0; p < kMaxPlayers; ++p) {
     // Keyboard drives player 0; pad N drives player N (connection order).
     SDL_Gamepad* const player_pad = p < pads_.size() ? pads_[p] : nullptr;
@@ -715,7 +747,7 @@ bool Window::poll() {
                 }
             }
             }
-            if (p == 0 && want_rel) {
+            if (p == 0 && want_rel && mouse_to_stick_) {
                 const auto ctrl = static_cast<PadControl>(i);
                 if (ctrl == PadControl::StickLeft && mouse_stick_x_ < 0.0f)
                     analogue = std::max(analogue, -mouse_stick_x_);
@@ -840,6 +872,21 @@ void Window::set_relative_mouse(bool on) noexcept {
     }
     if (SDL_SetWindowRelativeMouseMode(window_, on))
         relative_mouse_ = on;
+}
+
+Window::AimState Window::consume_aim() noexcept {
+    AimState out;
+    if (!game_input_blocked_ && !capturing_) {
+        out.mouse_dx = aim_mouse_dx_;
+        out.mouse_dy = aim_mouse_dy_;
+        out.rstick_x = aim_rstick_x_;
+        out.rstick_y = aim_rstick_y_;
+        out.mouse_aim_active = aim_mouse_active_;
+    }
+    out.mouse_sensitivity = std::clamp(bindings_.mouse_sensitivity, 1, 100);
+    aim_mouse_dx_ = 0.0f;
+    aim_mouse_dy_ = 0.0f;
+    return out;
 }
 
 bool Window::pad_held(PadControl c) const noexcept {
@@ -1081,6 +1128,11 @@ void Window::destroy() {
         mouse_dy_ = 0.0f;
         mouse_stick_x_ = 0.0f;
         mouse_stick_y_ = 0.0f;
+        aim_mouse_dx_ = 0.0f;
+        aim_mouse_dy_ = 0.0f;
+        aim_rstick_x_ = 0.0f;
+        aim_rstick_y_ = 0.0f;
+        aim_mouse_active_ = false;
         SDL_DestroyWindow(window_);
         window_ = nullptr;
         SDL_QuitSubSystem(SDL_INIT_GAMEPAD);

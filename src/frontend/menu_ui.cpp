@@ -726,11 +726,16 @@ std::string MenuUi::controls_mappings() {
              "focusable\" act=\"ctl-back\">Go back</div>";
     s += "</div>";
     if (kb) {
+        const bool indep = cfg_.port && cfg_.port->independent_aim;
         descs_["r-mouse-aim"] = {
             "Mouse aim",
-            "When <b>On</b>, moving the mouse steers the Dreamcast analogue stick. Press "
-            "<b>Alt+M</b> in game to toggle mouse capture on or off (menus release it "
-            "automatically).",
+            indep
+                ? "When <b>On</b>, moving the mouse rotates the turret independently of chassis "
+                  "steering (Right Stick also aims the turret on a controller). Press <b>Alt+M</b> "
+                  "in game to toggle mouse capture (menus release it automatically)."
+                : "When <b>On</b>, moving the mouse steers the Dreamcast analogue stick. Press "
+                  "<b>Alt+M</b> in game to toggle mouse capture on or off (menus release it "
+                  "automatically).",
             true};
         s += "<div id=\"r-mouse-aim\" class=\"orow\"><div class=\"oname\">Mouse aim</div>"
              "<div class=\"oopts\">";
@@ -746,7 +751,8 @@ std::string MenuUi::controls_mappings() {
         const int nearest = sens <= 37 ? 25 : sens <= 62 ? 50 : sens <= 87 ? 75 : 100;
         descs_["r-mouse-sens"] = {
             "Mouse sensitivity",
-            "How quickly mouse movement turns or steers when <b>Mouse aim</b> is enabled.",
+            indep ? "How quickly mouse movement rotates the turret when <b>Mouse aim</b> is enabled."
+                  : "How quickly mouse movement turns or steers when <b>Mouse aim</b> is enabled.",
             true};
         s += "<div id=\"r-mouse-sens\" class=\"orow\"><div class=\"oname\">Mouse sensitivity</div>"
              "<div class=\"oopts\">";
@@ -806,9 +812,13 @@ std::string MenuUi::controls_footer() {
                        "Which profile you are editing. Both are live at once: the keyboard "
                        "still works with a controller plugged in.",
                        true};
+    const bool indep = cfg_.port && cfg_.port->independent_aim;
     descs_["c-wasd-mouse"] = {"WASD + Mouse preset",
-                              "Sets WASD movement, Space (A), Shift (B), mouse aim on, and Left/Right "
-                              "mouse clicks to triggers and fire.",
+                              indep
+                                  ? "Sets WASD chassis movement, independent mouse turret aim, "
+                                    "Left/Right mouse buttons to fire, Space (A), and Shift (B)."
+                                  : "Sets WASD movement, Space (A), Shift (B), mouse aim on, and Left/Right "
+                                    "mouse clicks to triggers and fire.",
                               true};
     descs_["c-reset"] = {"Reset to defaults",
                          std::string("Puts every binding in the ") +
