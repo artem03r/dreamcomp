@@ -365,6 +365,10 @@ std::string MenuUi::screen_name() const {
     return panel_ ? std::string("settings/") + kTabs[tab_][0] : std::string("launcher");
 }
 
+bool MenuUi::show_mods() const { return !cfg_.port || cfg_.port->show_mods; }
+
+int MenuUi::tab_count() const { return show_mods() ? kTabCount : (kTabCount - 1); }
+
 void MenuUi::show(const std::string& screen) {
     modal_open_ = false;
     if (screen.rfind("settings", 0) == 0) {
@@ -378,9 +382,12 @@ void MenuUi::show(const std::string& screen) {
 }
 
 void MenuUi::open_panel(const std::string& tab) {
-    for (int i = 0; i < kTabCount; ++i)
+    const int ntabs = tab_count();
+    for (int i = 0; i < ntabs; ++i)
         if (tab == kTabs[i][0])
             tab_ = i;
+    if (tab_ >= ntabs)
+        tab_ = 0;
     if (!panel_ && mode_ == Mode::Pregame)
         panel_from_ = focus_id();
     if (!panel_ || mode_ == Mode::InGame) {
@@ -607,7 +614,8 @@ std::string MenuUi::page_launcher() const {
          (ready ? "start" : "load") + "\">" + (ready ? "Start Game" : "Load Game") + "</div>";
     s += "<div id=\"l-controls\" class=\"litem focusable\" act=\"panel:controls\">Controls</div>";
     s += "<div id=\"l-settings\" class=\"litem focusable\" act=\"panel:general\">Settings</div>";
-    s += "<div id=\"l-mods\" class=\"litem focusable\" act=\"panel:mods\">Mods</div>";
+    if (show_mods())
+        s += "<div id=\"l-mods\" class=\"litem focusable\" act=\"panel:mods\">Mods</div>";
     s += "<div id=\"l-quit\" class=\"litem focusable\" act=\"exit\">Quit</div></div>";
 
     // The disc, discreetly, under the list.
@@ -1069,7 +1077,10 @@ std::string MenuUi::tab_mods() {
 std::string MenuUi::page_panel() {
     descs_.clear();
     std::string s = "<div id=\"shade\"></div><div id=\"panel\"><div id=\"ptabs\">";
-    for (int i = 0; i < kTabCount; ++i)
+    const int ntabs = tab_count();
+    if (tab_ >= ntabs)
+        tab_ = 0;
+    for (int i = 0; i < ntabs; ++i)
         s += std::string("<div id=\"tab-") + kTabs[i][0] + "\" class=\"ptab focusable" +
              (i == tab_ ? " active" : "") + "\" act=\"tab:" + std::to_string(i) + "\">" +
              kTabs[i][1] + "</div>";
@@ -1201,7 +1212,8 @@ void MenuUi::rebuild() {
 void MenuUi::set_tab(int t) {
     if (!panel_)
         return;
-    tab_ = (t % kTabCount + kTabCount) % kTabCount;
+    const int ntabs = tab_count();
+    tab_ = (t % ntabs + ntabs) % ntabs;
     Rml::Element* f = focused();
     if (f && f->GetId().rfind("tab-", 0) == 0)
         want_focus_ = std::string("tab-") + kTabs[tab_][0];
@@ -1346,7 +1358,7 @@ void MenuUi::run_act(const std::string& act, Rml::Event* ev) {
         want_focus_ = "modal-cancel";
         dirty_ = true;
     } else if (kind == "tab") {
-        tab_ = std::clamp(std::atoi(arg.c_str()), 0, kTabCount - 1);
+        tab_ = std::clamp(std::atoi(arg.c_str()), 0, tab_count() - 1);
         want_focus_ = std::string("tab-") + kTabs[tab_][0];
         dirty_ = true;
     } else if (kind == "set") {

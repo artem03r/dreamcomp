@@ -103,6 +103,8 @@ private:
         bool live = true;
     };
     std::string title() const;
+    bool show_mods() const;
+    int tab_count() const;
     void rebuild();
     std::string page_launcher() const;
     std::string page_panel();
