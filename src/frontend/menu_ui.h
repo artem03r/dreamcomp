@@ -91,6 +91,7 @@ public:
     Rml::Element* focused() const;
     std::string focus_id() const;
     Rml::Element* element(const std::string& id) const;
+    bool capturing() const noexcept { return capture_.active; }
     void draft_set(const std::string& key, const std::string& value) { draft_.set(key, value); }
     static bool script_event(const std::string& name, SDL_Event& out);
 
@@ -198,6 +199,7 @@ private:
         bool active = false;
         unsigned control = 0, slot = 0;
     } capture_;
+    std::uint8_t swallow_mouse_up_ = 0;
     Rml::Input::KeyIdentifier held_ = Rml::Input::KI_UNKNOWN;
     std::uint64_t repeat_at_ = 0;
     int stick_x_ = 0, stick_y_ = 0;

@@ -708,22 +708,55 @@ std::string MenuUi::controls_mappings() {
     std::string s = "<div class=\"chead\">";
     if (capture_.active)
         s += std::string("<div class=\"ctitle rec\">") +
-             (kb ? "Press a key for " : "Press a button or move a stick for ") +
+             (kb ? "Press a key or mouse button for " : "Press a button or move a stick for ") +
              ctl_label(capture_.control) + "</div><div class=\"pspacer\"></div><div "
              "class=\"chint\">" + (kb ? "Esc cancels" : "Select or Esc cancels") + "</div>";
     else
         s += std::string("<div class=\"ctitle\">Editing: ") +
-             (kb ? "Keyboard profile" : "Controller profile") +
+             (kb ? "Keyboard &amp; Mouse profile" : "Controller profile") +
              "</div><div class=\"pspacer\"></div><div id=\"c-back\" class=\"button "
              "focusable\" act=\"ctl-back\">Go back</div>";
     s += "</div>";
+    if (kb) {
+        descs_["r-mouse-aim"] = {
+            "Mouse aim",
+            "When <b>On</b>, moving the mouse steers the Dreamcast analogue stick. Press "
+            "<b>Alt+M</b> in game to toggle mouse capture on or off (menus release it "
+            "automatically).",
+            true};
+        s += "<div id=\"r-mouse-aim\" class=\"orow\"><div class=\"oname\">Mouse aim</div>"
+             "<div class=\"oopts\">";
+        s += std::string("<div id=\"o-mouse-aim-0\" class=\"opt") +
+             (!bindings_.mouse_aim ? " sel" : "") +
+             " focusable\" act=\"ctl-mouse-aim:0\">Off</div>";
+        s += std::string("<div id=\"o-mouse-aim-1\" class=\"opt") +
+             (bindings_.mouse_aim ? " sel" : "") +
+             " focusable\" act=\"ctl-mouse-aim:1\">On</div>";
+        s += "</div></div>";
+
+        const int sens = std::clamp(bindings_.mouse_sensitivity, 1, 100);
+        const int nearest = sens <= 37 ? 25 : sens <= 62 ? 50 : sens <= 87 ? 75 : 100;
+        descs_["r-mouse-sens"] = {
+            "Mouse sensitivity",
+            "How quickly mouse movement turns or steers when <b>Mouse aim</b> is enabled.",
+            true};
+        s += "<div id=\"r-mouse-sens\" class=\"orow\"><div class=\"oname\">Mouse sensitivity</div>"
+             "<div class=\"oopts\">";
+        for (int pct : {25, 50, 75, 100}) {
+            const std::string p = std::to_string(pct);
+            s += "<div id=\"o-mouse-sens-" + p + "\" class=\"opt" +
+                 (nearest == pct ? " sel" : "") + " focusable\" act=\"ctl-mouse-sens:" + p +
+                 "\">" + p + "%</div>";
+        }
+        s += "</div></div>";
+    }
     const auto& dev = editing();
     const std::string how =
-        kb ? "Click a box, or press Enter on it, then press the key to use. Escape cancels."
+        kb ? "Click a box, or press Enter on it, then press the key or mouse button to use. Escape cancels."
            : "Click a box, or press " + glyph(kGlyphA) +
                  " on it, then press the button or move the stick to use. Select or Escape "
                  "cancels.";
-    const std::string who = kb ? "The keyboard plays as player 1, together with the first "
+    const std::string who = kb ? "The keyboard &amp; mouse play as player 1, together with the first "
                                  "controller."
                                : "Every controller uses this profile; controller 1 plays as "
                                  "player 1, controller 2 as player 2.";
@@ -765,17 +798,26 @@ std::string MenuUi::controls_footer() {
                        "Which profile you are editing. Both are live at once: the keyboard "
                        "still works with a controller plugged in.",
                        true};
+    descs_["c-wasd-mouse"] = {"WASD + Mouse preset",
+                              "Sets WASD movement, Space (A), Shift (B), mouse aim on, and Left/Right "
+                              "mouse clicks to triggers and fire.",
+                              true};
     descs_["c-reset"] = {"Reset to defaults",
                          std::string("Puts every binding in the ") +
-                             (kb ? "keyboard" : "controller") +
+                             (kb ? "keyboard &amp; mouse" : "controller") +
                              " profile back to the original layout.",
                          true};
-    return std::string("<div id=\"c-dev\" class=\"ctoggle focusable\" act=\"ctl-device\"><span "
-                       "class=\"tg") +
-           (kb ? "" : " on") + "\">" + utf8(kDeviceGamepad) + "</span><span class=\"tg" +
-           (kb ? " on" : "") + "\">" + utf8(kDeviceKeyboard) +
-           "</span></div><div id=\"c-reset\" class=\"button warning focusable\" "
+    std::string out =
+        std::string("<div id=\"c-dev\" class=\"ctoggle focusable\" act=\"ctl-device\"><span "
+                    "class=\"tg") +
+        (kb ? "" : " on") + "\">" + utf8(kDeviceGamepad) + "</span><span class=\"tg" +
+        (kb ? " on" : "") + "\">" + utf8(kDeviceKeyboard) + "</span></div>";
+    if (kb)
+        out += "<div id=\"c-wasd-mouse\" class=\"button secondary focusable\" "
+               "act=\"ctl-wasd-mouse\">WASD + Mouse</div>";
+    out += "<div id=\"c-reset\" class=\"button warning focusable\" "
            "act=\"ctl-reset\">Reset to defaults</div>";
+    return out;
 }
 
 dream::render::DeviceBindings& MenuUi::editing() {
@@ -882,9 +924,28 @@ bool MenuUi::capture_event(const SDL_Event& ev) {
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
         return true;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
-        // A click elsewhere cancels; on another box it then starts that one.
+        if (kb) {
+            const char* btn = nullptr;
+            switch (ev.button.button) {
+            case SDL_BUTTON_LEFT: btn = "left"; break;
+            case SDL_BUTTON_RIGHT: btn = "right"; break;
+            case SDL_BUTTON_MIDDLE: btn = "middle"; break;
+            case SDL_BUTTON_X1: btn = "x1"; break;
+            case SDL_BUTTON_X2: btn = "x2"; break;
+            default: break;
+            }
+            if (!btn)
+                return true;
+            swallow_mouse_up_ = ev.button.button;
+            const dream::render::Binding b{BindSource::MouseButton, btn, 1};
+            finish_capture(&b);
+            return true;
+        }
+        // On controller profile, a click elsewhere cancels; on another box it then starts that one.
         finish_capture(nullptr);
         return false;
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        return true;
     default:
         return false;
     }
@@ -1357,9 +1418,30 @@ void MenuUi::run_act(const std::string& act, Rml::Event* ev) {
             editing().slot(c, slot) = dream::render::Binding{};
         save_bindings();
         dirty_ = true;
+    } else if (kind == "ctl-mouse-aim") {
+        bindings_.mouse_aim = (arg == "1" || arg == "true");
+        save_bindings();
+        want_focus_ = std::string("o-mouse-aim-") + (bindings_.mouse_aim ? "1" : "0");
+        dirty_ = true;
+    } else if (kind == "ctl-mouse-sens") {
+        const int sens = std::clamp(std::atoi(arg.c_str()), 1, 100);
+        bindings_.mouse_sensitivity = sens;
+        save_bindings();
+        want_focus_ = "o-mouse-sens-" + std::to_string(sens);
+        dirty_ = true;
+    } else if (kind == "ctl-wasd-mouse") {
+        bindings_.keyboard = dream::render::Bindings::wasd_mouse_preset();
+        bindings_.mouse_aim = true;
+        save_bindings();
+        want_focus_ = "c-wasd-mouse";
+        dirty_ = true;
     } else if (kind == "ctl-reset") {
         const auto d = dream::render::Bindings::defaults();
         editing() = ctl_device_ == 0 ? d.keyboard : d.gamepad;
+        if (ctl_device_ == 0) {
+            bindings_.mouse_aim = d.mouse_aim;
+            bindings_.mouse_sensitivity = d.mouse_sensitivity;
+        }
         save_bindings();
         dirty_ = true;
     } else if (kind == "rebind") {
@@ -1571,6 +1653,11 @@ void MenuUi::pad_dir(Rml::Input::KeyIdentifier k) {
 bool MenuUi::handle(const SDL_Event& ev, const MouseMap& map) {
     if (!ctx_)
         return false;
+    if (swallow_mouse_up_ != 0 && ev.type == SDL_EVENT_MOUSE_BUTTON_UP &&
+        ev.button.button == swallow_mouse_up_) {
+        swallow_mouse_up_ = 0;
+        return true;
+    }
     if (capture_.active && capture_event(ev))
         return true;
     switch (ev.type) {

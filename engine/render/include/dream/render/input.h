@@ -47,11 +47,11 @@ const char* pad_control_label(PadControl c);
 const char* pad_control_key(PadControl c);
 bool pad_control_from_key(std::string_view key, PadControl& out);
 
-enum class BindSource : unsigned { None, Key, Button, Axis };
+enum class BindSource : unsigned { None, Key, Button, Axis, MouseButton };
 
 struct Binding {
     BindSource source = BindSource::None;
-    std::string code;  // SDL's own name for the scancode, button or axis
+    std::string code;  // SDL's own name for the scancode, button, axis, or mouse button
     int sign = 1;      // which half of an axis; ignored for the others
 
     bool bound() const noexcept { return source != BindSource::None; }
@@ -61,10 +61,10 @@ struct Binding {
     }
     bool operator!=(const Binding& o) const noexcept { return !(*this == o); }
 
-    // "key:Return", "button:a", "axis:righttrigger+". Empty when unbound.
+    // "key:Return", "button:a", "axis:righttrigger+", "mouse:left". Empty when unbound.
     std::string text() const;
     static bool parse(std::string_view text, Binding& out);
-    // What the UI shows: the code alone, upper-cased, or "--" when unbound.
+    // What the UI shows: the code alone, upper-cased (or "LMB"/"RMB"/...), or "--" when unbound.
     std::string label() const;
 };
 
@@ -92,8 +92,14 @@ struct Bindings {
     // Ramp a digital trigger to full over about 150 ms rather than jumping. A keyboard accelerator
     // is otherwise fully down or fully up, which for a driving game is most of why a pad matters.
     bool trigger_ramp = true;
+    // Relative mouse motion drives the Dreamcast analogue stick when enabled (toggled in-game with
+    // Alt+M).
+    bool mouse_aim = false;
+    int mouse_sensitivity = 50;  // 1..100
 
     static Bindings defaults();
+    // Clean-room WASD + Mouse preset for keyboard/mouse players (leaves gamepad untouched).
+    static DeviceBindings wasd_mouse_preset();
     std::string to_text() const;
     // Never fails destructively: an unreadable or partial file leaves the defaults in place for
     // anything it did not set, so a bad file cannot make the game unplayable with no way back.

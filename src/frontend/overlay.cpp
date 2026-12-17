@@ -1,7 +1,7 @@
 // The frontend menu over the running game (docs/FRONTEND.md): MenuUi in InGame mode, drawn by
 // the CPU renderer (soft_render.h) into an RGBA image that the engine blends over the game on the
-// GPU (Extension::overlay_image), or composites into the frame for a test screenshot. Escape or a
-// pad's Select/Back opens and closes it; the game keeps running. F1 opens the HUD editor
+// GPU (Extension::overlay_image), or composites into the frame for a test screenshot. F1, Escape
+// or a pad's Select/Back opens and closes it; the game keeps running. F2/F3 opens the HUD editor
 // (hud_editor.h) in the same overlay instead of the engine's binding screen.
 //
 // Threads: everything RmlUi does -- input, layout, rasterising -- runs on the overlay's own worker
@@ -125,8 +125,8 @@ struct Overlay::Impl {
     std::string pending_shot;
     std::atomic<bool> open{false};
     bool icon_set = false;  // the port's icon put on the game window (first event naming it)
-    std::atomic<bool> hud_mode{false};  // the HUD editor (F1) rather than the menu
-    std::atomic<bool> hud_list{false};  // opened with F2: the list of elements with dropdowns
+    std::atomic<bool> hud_mode{false};  // the HUD editor (F2/F3) rather than the menu
+    std::atomic<bool> hud_list{false};  // opened with F3: the list of elements with dropdowns
 
     // ---- game thread only ------------------------------------------------------------------------
     Image shown;
@@ -239,10 +239,17 @@ struct Overlay::Impl {
                 return map(x, y, wid, cx, cy);
             };
             if (hud_mode.load()) {
-                hud->handle(ev, mouse);
-            } else if (ev.type == SDL_EVENT_KEY_DOWN && (ev.key.key == SDLK_F1 || ev.key.key == SDLK_F2) &&
-                       !ev.key.repeat) {
-                open_hud(ev.key.key == SDLK_F2);  // from the menu straight to the HUD editor
+                if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.key == SDLK_F3 && !ev.key.repeat)
+                    close();
+                else
+                    hud->handle(ev, mouse);
+            } else if (ev.type == SDL_EVENT_KEY_DOWN &&
+                       (ev.key.key == SDLK_F2 || ev.key.key == SDLK_F3) && !ev.key.repeat &&
+                       !(ui && ui->capturing())) {
+                open_hud(ev.key.key == SDLK_F3);  // from the menu straight to the HUD editor
+            } else if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.key == SDLK_F1 && !ev.key.repeat &&
+                       !(ui && ui->capturing())) {
+                close();  // F1 toggles the Options Menu closed when not capturing a binding
             } else if (ui->handle(ev, mouse)) {
                 need_render = true;
             }
@@ -365,7 +372,7 @@ struct Overlay::Impl {
         return true;
     }
 
-    // The HUD editor (F1 outlines, F2 the list): the menu's page hidden, the editor's shown, over
+    // The HUD editor (F2 outlines, F3 the list): the menu's page hidden, the editor's shown, over
     // the running game.
     void open_hud(bool list = false) {
         if (!init() || !hud) {
@@ -601,12 +608,12 @@ struct Overlay::Impl {
                 icon_set = true;
             }
         }
-        if (!open.load() && ev.type == SDL_EVENT_KEY_DOWN && (ev.key.key == SDLK_F1 || ev.key.key == SDLK_F2) &&
-            !ev.key.repeat) {
-            hud_list = ev.key.key == SDLK_F2;
-            // F1: the HUD editor (it used to be the engine's binding screen; the Controls tab
-            // edits bindings now). Consumed, so the engine never sees it.
-            std::printf("overlay: HUD editor opened by %s\n", hud_list.load() ? "F2 (list)" : "F1");
+        if (!open.load() && ev.type == SDL_EVENT_KEY_DOWN &&
+            (ev.key.key == SDLK_F2 || ev.key.key == SDLK_F3) && !ev.key.repeat) {
+            hud_list = ev.key.key == SDLK_F3;
+            // F2/F3: the HUD editor (the Controls tab edits bindings now). Consumed, so the engine
+            // never sees it.
+            std::printf("overlay: HUD editor opened by %s\n", hud_list.load() ? "F3 (list)" : "F2");
             open = true;
             shown = Image{};
             {
@@ -618,13 +625,15 @@ struct Overlay::Impl {
             return true;
         }
         if (!open.load()) {
+            const bool f1 = ev.type == SDL_EVENT_KEY_DOWN && ev.key.key == SDLK_F1 && !ev.key.repeat;
             const bool esc = ev.type == SDL_EVENT_KEY_DOWN && ev.key.key == SDLK_ESCAPE &&
                              !ev.key.repeat;
             const bool select = ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
                                 ev.gbutton.button == SDL_GAMEPAD_BUTTON_BACK;
-            if (!esc && !select)
+            if (!f1 && !esc && !select)
                 return false;
-            std::printf("overlay: opened by %s\n", esc ? "Escape" : "a pad's Select/Back");
+            std::printf("overlay: opened by %s\n",
+                        f1 ? "F1" : (esc ? "Escape" : "a pad's Select/Back"));
             open = true;  // the game's input stops at once; the first image follows
             shown = Image{};  // never show the panel as it was when last closed
             {

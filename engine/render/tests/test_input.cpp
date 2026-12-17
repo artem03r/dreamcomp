@@ -128,3 +128,92 @@ TEST_CASE("a silly dead zone is clamped, not obeyed") {
     CHECK(Bindings::from_text("deadzone = 5000\n").deadzone_percent == 90);
     CHECK(Bindings::from_text("deadzone = -3\n").deadzone_percent == 0);
 }
+
+TEST_CASE("mouse button bindings round-trip, label cleanly, and reject invalid codes") {
+    struct Case {
+        const char* text;
+        const char* label;
+    };
+    for (const auto& c : std::initializer_list<Case>{
+             {"mouse:left", "LMB"},
+             {"mouse:right", "RMB"},
+             {"mouse:middle", "MMB"},
+             {"mouse:x1", "MOUSE 4"},
+             {"mouse:x2", "MOUSE 5"},
+         }) {
+        Binding b;
+        REQUIRE_MESSAGE(Binding::parse(c.text, b), c.text);
+        CHECK(b.source == BindSource::MouseButton);
+        CHECK(b.text() == c.text);
+        CHECK(b.label() == c.label);
+    }
+
+    Binding bad;
+    CHECK_FALSE(Binding::parse("mouse:", bad));
+    CHECK_FALSE(Binding::parse("mouse:wheelup", bad));
+    CHECK_FALSE(Binding::parse("mouse:x3", bad));
+    CHECK_FALSE(Binding::parse("mouse:LEFT", bad));
+}
+
+TEST_CASE("mouse_aim and mouse_sensitivity serialize, round-trip, and clamp") {
+    Bindings a = Bindings::defaults();
+    CHECK(a.mouse_aim == false);
+    CHECK(a.mouse_sensitivity == 50);
+
+    a.mouse_aim = true;
+    a.mouse_sensitivity = 75;
+    a.keyboard[PadControl::RightTrigger] = Binding{BindSource::MouseButton, "left", 1};
+    const std::string text = a.to_text();
+    CHECK(text.find("mouse_aim = 1") != std::string::npos);
+    CHECK(text.find("mouse_sensitivity = 75") != std::string::npos);
+    CHECK(text.find("rtrigger = mouse:left") != std::string::npos);
+
+    std::string w;
+    const Bindings b = Bindings::from_text(text, &w);
+    CHECK(w.empty());
+    CHECK(b.mouse_aim == true);
+    CHECK(b.mouse_sensitivity == 75);
+    CHECK(b.keyboard[PadControl::RightTrigger].text() == "mouse:left");
+
+    CHECK(Bindings::from_text("mouse_sensitivity = 500\n").mouse_sensitivity == 100);
+    CHECK(Bindings::from_text("mouse_sensitivity = 0\n").mouse_sensitivity == 1);
+    CHECK(Bindings::from_text("mouse_sensitivity = -10\n").mouse_sensitivity == 1);
+
+    std::string bad_warn;
+    const Bindings c = Bindings::from_text("mouse_sensitivity = fast\n", &bad_warn);
+    CHECK(c.mouse_sensitivity == 50);
+    CHECK(bad_warn.find("mouse_sensitivity") != std::string::npos);
+}
+
+TEST_CASE("wasd_mouse_preset configures WASD+arrows and mouse buttons without altering defaults") {
+    const Bindings d = Bindings::defaults();
+    CHECK(d.keyboard[PadControl::StickUp].text() == "key:Up");
+    CHECK(d.keyboard[PadControl::A].text() == "key:Z");
+
+    const DeviceBindings p = Bindings::wasd_mouse_preset();
+    CHECK(p[PadControl::StickUp].text() == "key:W");
+    CHECK(p.slot(PadControl::StickUp, 1).text() == "key:Up");
+    CHECK(p[PadControl::StickDown].text() == "key:S");
+    CHECK(p.slot(PadControl::StickDown, 1).text() == "key:Down");
+    CHECK(p[PadControl::StickLeft].text() == "key:A");
+    CHECK(p.slot(PadControl::StickLeft, 1).text() == "key:Left");
+    CHECK(p[PadControl::StickRight].text() == "key:D");
+    CHECK(p.slot(PadControl::StickRight, 1).text() == "key:Right");
+
+    CHECK(p[PadControl::Up].text() == "key:Up");
+    CHECK(p[PadControl::Down].text() == "key:Down");
+    CHECK(p[PadControl::Left].text() == "key:Left");
+    CHECK(p[PadControl::Right].text() == "key:Right");
+
+    CHECK(p[PadControl::RightTrigger].text() == "mouse:left");
+    CHECK(p.slot(PadControl::RightTrigger, 1).text() == "key:Right Ctrl");
+    CHECK(p[PadControl::LeftTrigger].text() == "mouse:right");
+
+    CHECK(p[PadControl::A].text() == "key:Space");
+    CHECK(p.slot(PadControl::A, 1).text() == "mouse:left");
+    CHECK(p[PadControl::B].text() == "key:Left Shift");
+    CHECK(p.slot(PadControl::B, 1).text() == "mouse:right");
+    CHECK(p[PadControl::X].text() == "key:E");
+    CHECK(p[PadControl::Y].text() == "key:Q");
+    CHECK(p[PadControl::Start].text() == "key:Return");
+}

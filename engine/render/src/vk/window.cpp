@@ -47,6 +47,35 @@ constexpr SDL_GamepadButton kNavButtons[static_cast<unsigned>(Control::Count)] =
     SDL_GAMEPAD_BUTTON_INVALID,    SDL_GAMEPAD_BUTTON_INVALID,   SDL_GAMEPAD_BUTTON_BACK,
     SDL_GAMEPAD_BUTTON_EAST,
 };
+
+struct MouseButtonCode {
+    Uint8 sdl;
+    const char* name;
+};
+
+constexpr MouseButtonCode kMouseButtonCodes[] = {
+    {SDL_BUTTON_LEFT, "left"},
+    {SDL_BUTTON_RIGHT, "right"},
+    {SDL_BUTTON_MIDDLE, "middle"},
+    {SDL_BUTTON_X1, "x1"},
+    {SDL_BUTTON_X2, "x2"},
+};
+
+int mouse_button_from_name(std::string_view name) noexcept {
+    for (const auto& m : kMouseButtonCodes) {
+        if (name == m.name)
+            return static_cast<int>(m.sdl);
+    }
+    return 0;
+}
+
+const char* mouse_button_name(Uint8 button) noexcept {
+    for (const auto& m : kMouseButtonCodes) {
+        if (button == m.sdl)
+            return m.name;
+    }
+    return nullptr;
+}
 }  // namespace
 
 struct Window::EventQueue {
@@ -414,6 +443,8 @@ void Window::refresh_devices() {
 }
 
 void Window::set_bindings(const Bindings& b) {
+    if (!bindings_.mouse_aim && b.mouse_aim)
+        mouse_aim_enabled_ = true;
     bindings_ = b;
     // Names to codes once, here. Doing it per frame would mean a string lookup per control per
     // frame, and would also mean a typo in the file costing performance rather than being noticed.
@@ -427,6 +458,10 @@ void Window::set_bindings(const Bindings& b) {
                 const SDL_Scancode sc = SDL_GetScancodeFromName(bind.code.c_str());
                 if (sc != SDL_SCANCODE_UNKNOWN)
                     out[i] = Resolved{BindSource::Key, static_cast<int>(sc), 1};
+            } else if (keyboard && bind.source == BindSource::MouseButton) {
+                const int mb = mouse_button_from_name(bind.code);
+                if (mb != 0)
+                    out[i] = Resolved{BindSource::MouseButton, mb, 1};
             } else if (!keyboard && bind.source == BindSource::Button) {
                 const SDL_GamepadButton bt = SDL_GetGamepadButtonFromString(bind.code.c_str());
                 if (bt != SDL_GAMEPAD_BUTTON_INVALID)
@@ -528,7 +563,40 @@ bool Window::poll() {
                 } else if (ev.key.key == SDLK_RETURN && (ev.key.mod & SDL_KMOD_ALT) &&
                            !ev.key.repeat) {
                     set_fullscreen(!fullscreen_);
+                } else if (ev.key.key == SDLK_M && (ev.key.mod & SDL_KMOD_ALT) &&
+                           !ev.key.repeat && bindings_.mouse_aim) {
+                    mouse_aim_enabled_ = !mouse_aim_enabled_;
                 }
+                break;
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+                if (capturing_ && !captured_this_poll) {
+                    if (const char* n = mouse_button_name(ev.button.button)) {
+                        captured_this_poll = true;
+                        captured_ = true;
+                        capturing_ = false;
+                        capture_ = Binding{BindSource::MouseButton, n, 1};
+                    }
+                } else if (ev.button.button < 32) {
+                    mouse_buttons_ |= (1u << ev.button.button);
+                }
+                break;
+            case SDL_EVENT_MOUSE_BUTTON_UP:
+                if (ev.button.button < 32)
+                    mouse_buttons_ &= ~(1u << ev.button.button);
+                break;
+            case SDL_EVENT_MOUSE_MOTION:
+                if (bindings_.mouse_aim && mouse_aim_enabled_ && !game_input_blocked_ &&
+                    !capturing_) {
+                    mouse_dx_ += ev.motion.xrel;
+                    mouse_dy_ += ev.motion.yrel;
+                }
+                break;
+            case SDL_EVENT_WINDOW_FOCUS_LOST:
+                mouse_buttons_ = 0;
+                mouse_dx_ = 0.0f;
+                mouse_dy_ = 0.0f;
+                mouse_stick_x_ = 0.0f;
+                mouse_stick_y_ = 0.0f;
                 break;
             case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
                 if (capturing_ && !captured_this_poll) {
@@ -583,6 +651,30 @@ bool Window::poll() {
     last_poll_ns_ = now_ns;
     dt = std::clamp(dt, 0.0f, 0.25f);  // a long stall must not jump the ramp to full
 
+    const bool want_rel = bindings_.mouse_aim && mouse_aim_enabled_ && !game_input_blocked_ &&
+                          !capturing_ && window_ &&
+                          ((SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS) != 0);
+    if (want_rel != relative_mouse_)
+        set_relative_mouse(want_rel);
+    if (!want_rel) {
+        mouse_dx_ = 0.0f;
+        mouse_dy_ = 0.0f;
+        mouse_stick_x_ = 0.0f;
+        mouse_stick_y_ = 0.0f;
+    } else {
+        const float decay = std::exp(-dt * 18.0f);
+        const float sens =
+            0.008f + (static_cast<float>(std::clamp(bindings_.mouse_sensitivity, 1, 100)) /
+                      100.0f) *
+                         0.042f;
+        mouse_stick_x_ = std::clamp(mouse_stick_x_ * decay + mouse_dx_ * sens, -1.0f, 1.0f);
+        mouse_stick_y_ = std::clamp(mouse_stick_y_ * decay + mouse_dy_ * sens, -1.0f, 1.0f);
+        mouse_dx_ = 0.0f;
+        mouse_dy_ = 0.0f;
+    }
+    if (game_input_blocked_)
+        mouse_buttons_ = 0;
+
     const float dead = static_cast<float>(bindings_.deadzone_percent) / 100.0f;
     for (unsigned p = 0; p < kMaxPlayers; ++p) {
     // Keyboard drives player 0; pad N drives player N (connection order).
@@ -599,6 +691,9 @@ bool Window::poll() {
             const Resolved& kb = key_[s][i];
             const Resolved& gb = gpad_[s][i];
             if (p == 0 && keys && kb.source == BindSource::Key && keys[kb.code])
+                digital_on = true;
+            if (p == 0 && kb.source == BindSource::MouseButton && kb.code > 0 && kb.code < 32 &&
+                (mouse_buttons_ & (1u << static_cast<unsigned>(kb.code))) != 0)
                 digital_on = true;
             if (SDL_Gamepad* g = player_pad) {
                 if (gb.source == BindSource::Button) {
@@ -619,6 +714,17 @@ bool Window::poll() {
                     }
                 }
             }
+            }
+            if (p == 0 && want_rel) {
+                const auto ctrl = static_cast<PadControl>(i);
+                if (ctrl == PadControl::StickLeft && mouse_stick_x_ < 0.0f)
+                    analogue = std::max(analogue, -mouse_stick_x_);
+                else if (ctrl == PadControl::StickRight && mouse_stick_x_ > 0.0f)
+                    analogue = std::max(analogue, mouse_stick_x_);
+                else if (ctrl == PadControl::StickUp && mouse_stick_y_ < 0.0f)
+                    analogue = std::max(analogue, -mouse_stick_y_);
+                else if (ctrl == PadControl::StickDown && mouse_stick_y_ > 0.0f)
+                    analogue = std::max(analogue, mouse_stick_y_);
             }
         }
 
@@ -712,6 +818,28 @@ void Window::set_fullscreen(bool on) noexcept {
     if (SDL_SetWindowFullscreen(window_, on))
         fullscreen_ = on;
     // The swapchain follows on the next acquire (out of date) or present (suboptimal).
+}
+
+void Window::set_relative_mouse(bool on) noexcept {
+    if (!window_)
+        return;
+    if (threaded_ && !SDL_IsMainThread()) {
+        struct Request {
+            SDL_Window* window;
+            bool on;
+        };
+        relative_mouse_ = on;
+        SDL_RunOnMainThread(
+            [](void* p) {
+                auto* r = static_cast<Request*>(p);
+                SDL_SetWindowRelativeMouseMode(r->window, r->on);
+                delete r;
+            },
+            new Request{window_, on}, false);
+        return;
+    }
+    if (SDL_SetWindowRelativeMouseMode(window_, on))
+        relative_mouse_ = on;
 }
 
 bool Window::pad_held(PadControl c) const noexcept {
@@ -946,6 +1074,13 @@ void Window::destroy() {
     pads_.clear();
     devices_.clear();
     if (window_) {
+        if (relative_mouse_)
+            set_relative_mouse(false);
+        mouse_buttons_ = 0;
+        mouse_dx_ = 0.0f;
+        mouse_dy_ = 0.0f;
+        mouse_stick_x_ = 0.0f;
+        mouse_stick_y_ = 0.0f;
         SDL_DestroyWindow(window_);
         window_ = nullptr;
         SDL_QuitSubSystem(SDL_INIT_GAMEPAD);

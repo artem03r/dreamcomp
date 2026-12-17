@@ -45,6 +45,27 @@ std::string upper(std::string s) {
     return s;
 }
 
+struct MouseButtonInfo {
+    const char* code;
+    const char* label;
+};
+
+constexpr MouseButtonInfo kMouseButtons[] = {
+    {"left", "LMB"},
+    {"right", "RMB"},
+    {"middle", "MMB"},
+    {"x1", "MOUSE 4"},
+    {"x2", "MOUSE 5"},
+};
+
+const MouseButtonInfo* find_mouse_button(std::string_view code) noexcept {
+    for (const auto& m : kMouseButtons) {
+        if (code == m.code)
+            return &m;
+    }
+    return nullptr;
+}
+
 }  // namespace
 
 const char* pad_control_label(PadControl c) {
@@ -73,6 +94,8 @@ std::string Binding::text() const {
             return "button:" + code;
         case BindSource::Axis:
             return "axis:" + code + (sign < 0 ? "-" : "+");
+        case BindSource::MouseButton:
+            return "mouse:" + code;
         case BindSource::None:
             break;
     }
@@ -92,6 +115,10 @@ bool Binding::parse(std::string_view text, Binding& out) {
         out.source = BindSource::Key;
     } else if (kind == "button") {
         out.source = BindSource::Button;
+    } else if (kind == "mouse") {
+        if (!find_mouse_button(code))
+            return false;
+        out.source = BindSource::MouseButton;
     } else if (kind == "axis") {
         out.source = BindSource::Axis;
         // The sign is the last character, and it is required: an axis without a half is ambiguous
@@ -116,6 +143,10 @@ bool Binding::parse(std::string_view text, Binding& out) {
 std::string Binding::label() const {
     if (!bound())
         return "--";
+    if (source == BindSource::MouseButton) {
+        if (const auto* info = find_mouse_button(code))
+            return info->label;
+    }
     if (source == BindSource::Axis)
         return upper(code) + (sign < 0 ? " -" : " +");
     return upper(code);
@@ -167,13 +198,48 @@ Bindings Bindings::defaults() {
     return k;
 }
 
+DeviceBindings Bindings::wasd_mouse_preset() {
+    DeviceBindings d;
+    auto key = [](const char* name) { return Binding{BindSource::Key, name, 1}; };
+    auto mouse = [](const char* name) { return Binding{BindSource::MouseButton, name, 1}; };
+
+    d[PadControl::StickUp] = key("W");
+    d.slot(PadControl::StickUp, 1) = key("Up");
+    d[PadControl::StickDown] = key("S");
+    d.slot(PadControl::StickDown, 1) = key("Down");
+    d[PadControl::StickLeft] = key("A");
+    d.slot(PadControl::StickLeft, 1) = key("Left");
+    d[PadControl::StickRight] = key("D");
+    d.slot(PadControl::StickRight, 1) = key("Right");
+
+    d[PadControl::Up] = key("Up");
+    d[PadControl::Down] = key("Down");
+    d[PadControl::Left] = key("Left");
+    d[PadControl::Right] = key("Right");
+
+    d[PadControl::RightTrigger] = mouse("left");
+    d.slot(PadControl::RightTrigger, 1) = key("Right Ctrl");
+    d[PadControl::LeftTrigger] = mouse("right");
+
+    d[PadControl::A] = key("Space");
+    d.slot(PadControl::A, 1) = mouse("left");
+    d[PadControl::B] = key("Left Shift");
+    d.slot(PadControl::B, 1) = mouse("right");
+    d[PadControl::X] = key("E");
+    d[PadControl::Y] = key("Q");
+    d[PadControl::Start] = key("Return");
+    return d;
+}
+
 std::string Bindings::to_text() const {
     std::ostringstream o;
     o << "# dream-recomp input bindings. Rewritten whenever they change in the UI.\n"
       << "# Physical inputs are SDL's own names, so this file survives an SDL upgrade.\n"
       << "version = 1\n"
       << "deadzone = " << deadzone_percent << "\n"
-      << "trigger_ramp = " << (trigger_ramp ? 1 : 0) << "\n";
+      << "trigger_ramp = " << (trigger_ramp ? 1 : 0) << "\n"
+      << "mouse_aim = " << (mouse_aim ? 1 : 0) << "\n"
+      << "mouse_sensitivity = " << std::clamp(mouse_sensitivity, 1, 100) << "\n";
     auto section = [&o](const char* name, const DeviceBindings& d) {
         o << "\n[" << name << "]\n";
         for (unsigned i = 0; i < kPadControlCount; ++i) {
@@ -240,6 +306,15 @@ Bindings Bindings::from_text(std::string_view text, std::string* warnings) {
                 }
             } else if (key == "trigger_ramp") {
                 out.trigger_ramp = value != "0";
+            } else if (key == "mouse_aim") {
+                out.mouse_aim = value != "0";
+            } else if (key == "mouse_sensitivity") {
+                try {
+                    out.mouse_sensitivity = std::clamp(std::stoi(value), 1, 100);
+                } catch (...) {
+                    warn("line " + std::to_string(lineno) + ": mouse_sensitivity is not a number: " +
+                         value);
+                }
             } else if (key != "version") {
                 warn("line " + std::to_string(lineno) + ": unknown setting " + key);
             }

@@ -617,6 +617,7 @@ body.ingame #panel { background-color: rgba(8, 12, 22, 228); }
 .button.warning { border-color: rgba(255, 254, 0, 204); background-color: rgba(255, 254, 0, 13); color: #fffe9a; }
 .button.warning:hover, .button.warning:focus { border-color: #fffe00; background-color: rgba(255, 254, 0, 60); color: #ffffff; }
 .button.off { opacity: 0.4; cursor: arrow; }
+#c-wasd-mouse { margin-right: 12dp; }
 
 /* ---- message ------------------------------------------------------------------------------- */
 #mshade {

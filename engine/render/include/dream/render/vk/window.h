@@ -101,6 +101,9 @@ public:
     // Borderless fullscreen on the window's display (dreamcomp). Alt+Enter toggles it in poll().
     void set_fullscreen(bool on) noexcept;
     bool fullscreen() const noexcept { return fullscreen_; }
+    // Relative mouse capture for mouse aim (dreamcomp). Alt+M toggles when bindings().mouse_aim.
+    void set_relative_mouse(bool on) noexcept;
+    bool relative_mouse() const noexcept { return relative_mouse_; }
     // Refresh rate of the display the window is on, in Hz; 0 when unknown (dreamcomp).
     float refresh_rate() const noexcept;
     // The display's vblank grid (dreamcomp): the time of a recent vblank and the refresh period,
@@ -257,6 +260,11 @@ private:
     bool escape_quits_ = true;
     bool pad_menu_button_ = true;
     bool game_input_blocked_ = false;
+    std::uint32_t mouse_buttons_ = 0;
+    float mouse_dx_ = 0.0f, mouse_dy_ = 0.0f;
+    float mouse_stick_x_ = 0.0f, mouse_stick_y_ = 0.0f;
+    bool relative_mouse_ = false;
+    bool mouse_aim_enabled_ = true;
     PresentMode wanted_present_ = PresentMode::Fifo;
     PresentPath wanted_path_ = PresentPath::Auto;
     std::unique_ptr<DxgiPresenter> dxgi_;  // set when presenting through DXGI (dreamcomp)
