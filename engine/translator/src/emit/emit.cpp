@@ -285,7 +285,10 @@ public:
             // A block ending in a conditional branch still falls through on the not-taken path,
             // so it needs the same continuation as one ending in a plain instruction (a loop
             // whose exit is the next function: Crazy Taxi's kmiFBgetfreememEx).
-            if (!ends_in_transfer_.at(start) || is_conditional_branch(last_op(start))) {
+            const Op tail_op = last_op(start);
+            const bool slot_fallthrough =
+                sh4::has_delay_slot(tail_op) && stop >= start + 4 && slot_labels_.count(stop - 2);
+            if (!ends_in_transfer_.at(start) || is_conditional_branch(tail_op) || slot_fallthrough) {
                 auto next = std::next(it);
                 if (next == blocks_.end() || *next != stop) {
                     if (known_.count(normalise(stop))) {
@@ -473,6 +476,31 @@ private:
             blocks_.insert(start);
             block_end_[start] = pc;
             ends_in_transfer_[start] = transfer;
+        }
+        // A branch targeting another branch's delay slot may be popped from `work` before the
+        // owning delayed branch is decoded, creating a block starting at a delay slot. Evict any
+        // such block so the delay slot stays a `slot_label` only (never emitted twice) and keep
+        // any instructions that followed it as a block at d + 2.
+        for (std::uint32_t d : delay_slots) {
+            if (!blocks_.count(d))
+                continue;
+            const std::uint32_t stop = block_end_[d];
+            const bool transfer = ends_in_transfer_[d];
+            blocks_.erase(d);
+            block_end_.erase(d);
+            ends_in_transfer_.erase(d);
+            if (stop > d + 2) {
+                const std::uint32_t cont = d + 2;
+                auto ub = blocks_.upper_bound(cont);
+                const bool covered =
+                    (ub != blocks_.begin()) && (block_end_[*std::prev(ub)] > cont);
+                if (!covered) {
+                    blocks_.insert(cont);
+                    block_end_[cont] = stop;
+                    ends_in_transfer_[cont] = transfer;
+                }
+                labels_.insert(cont);
+            }
         }
         // Labels that land on a delay slot are not block starts: SH-4 lets a branch target the slot
         // instruction of another branch (it then executes as an ordinary instruction and falls

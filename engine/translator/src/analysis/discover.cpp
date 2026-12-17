@@ -141,6 +141,7 @@ private:
         std::vector<std::uint32_t> calls;
         std::vector<std::uint32_t> tail_jumps;  // BRA out of the function body
         std::set<std::uint32_t> slots;          // delay-slot addresses: never instruction starts
+        std::set<std::uint32_t> started;        // addresses where a block decode actually began
         // The function's control-flow graph, built as the walk discovers it. Constant propagation
         // is block-local, so a callback loaded in one block and called in a later one cannot be
         // seen; these let a second pass ask the predecessors. Edges are recorded even when the
@@ -159,6 +160,17 @@ private:
         while (!work.empty()) {
             std::uint32_t pc = work.back();
             work.pop_back();
+            if (visited.count(pc)) {
+                if (slots.count(pc) && !started.count(pc) && in_image(pc + 2)) {
+                    const std::uint32_t after = pc + 2;
+                    work.push_back(after);
+                    block_starts.insert(after);
+                    if (const auto pit = preds.find(pc); pit != preds.end())
+                        preds[after].insert(pit->second.begin(), pit->second.end());
+                }
+                continue;
+            }
+            started.insert(pc);
             const std::uint32_t block_start = pc;
             while (in_image(pc) && !visited.count(pc)) {
                 if (pc - entry > opt_.max_function_bytes)
