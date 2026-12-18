@@ -110,6 +110,20 @@ private:
         HostBuffer staging;
         TextureInfo info;
         std::uint64_t last_frame = 0;
+        std::uint32_t image_width = 0;
+        std::uint32_t image_height = 0;
+        std::uint32_t mip_levels = 1;
+        std::uint64_t vram_hash = 0;
+        bool has_vram_hash = false;
+    };
+    struct RecycledImage {
+        VkImage image = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::uint32_t levels = 1;
     };
     // Per hardware key: what the key needs to know before the texture is decoded (dreamcomp).
     struct Meta {
@@ -132,7 +146,10 @@ private:
     // Entries the guest overwrote (dreamcomp): out of the cache at once, destroyed once no render
     // still in flight can sample them, instead of a device-wide wait on every overwrite.
     std::vector<std::pair<std::uint64_t, Entry>> retired_;
+    static constexpr std::size_t kMaxRecycled = 64;
+    std::vector<RecycledImage> recycled_;
     void free_retired(bool all);
+    std::uint64_t raw_vram_hash(const TextureInfo& info) const noexcept;
     unsigned stage_slot_ = 0;
     VkDeviceSize stage_used_ = 0;
 

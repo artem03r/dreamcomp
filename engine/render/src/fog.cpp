@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 
 namespace dream::render {
 
@@ -62,11 +64,14 @@ float fog_table_index(float density, float inv_w) {
 }
 
 float fog_table_value(const FogSettings& fog, float inv_w) {
-    const float z = std::clamp(fog.density * inv_w, 1.0f, 255.9999f);
-    const float exponent = std::floor(std::log2(z));
-    const float m = z * 16.0f / std::pow(2.0f, exponent) - 16.0f;
-    const int idx = std::clamp(static_cast<int>(std::floor(m) + exponent * 16.0f), 0, 127);
-    const float frac = m - std::floor(m);
+    const float raw = fog.density * inv_w;
+    const float z = (raw >= 1.0f) ? (raw <= 255.9999f ? raw : 255.9999f) : 1.0f;
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &z, sizeof(bits));
+    const int exponent = static_cast<int>((bits >> 23) & 0xFFu) - 127;
+    const int mant4 = static_cast<int>((bits >> 19) & 0xFu);
+    const int idx = std::min((exponent << 4) | mant4, 127);
+    const float frac = static_cast<float>(bits & 0x7FFFFu) * (1.0f / 524288.0f);
     // Flycast's texture: row 0 the low byte (`delta` here), row 1 the high byte (`factor`); the
     // lookup's v = 0.75 - frac / 2 runs from row 1 at frac 0 to row 0 at frac 1.
     const float hi = static_cast<float>(fog.factor[static_cast<std::size_t>(idx)]);

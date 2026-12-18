@@ -1,5 +1,6 @@
 // Fog (WP2.3). The registers are small and the curve is easy to get subtly wrong in a way that
 // looks like haze either way, so both are checked here as numbers rather than judged as a picture.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -109,4 +110,35 @@ TEST_CASE("table fog blends an entry's high byte toward its low byte, as Flycast
     CHECK(dream::render::fog_table_value(fog, 1.5f) == doctest::Approx(200.0f / 255.0f));
     // z = 1.53125: mantissa 8.5 -> halfway to the low byte.
     CHECK(dream::render::fog_table_value(fog, 1.53125f) == doctest::Approx(150.0f / 255.0f));
+}
+
+TEST_CASE("fog: fast IEEE-754 table lookup matches reference formula across [1/65536 .. 256]") {
+    auto ref_fog = [](const dream::render::FogSettings& fog, float inv_w) {
+        const float z = std::clamp(fog.density * inv_w, 1.0f, 255.9999f);
+        const float exponent = std::floor(std::log2(z));
+        const float m = z * 16.0f / std::pow(2.0f, exponent) - 16.0f;
+        const int idx = std::clamp(static_cast<int>(std::floor(m) + exponent * 16.0f), 0, 127);
+        const float frac = m - std::floor(m);
+        const float hi = static_cast<float>(fog.factor[static_cast<std::size_t>(idx)]);
+        const float lo = static_cast<float>(fog.delta[static_cast<std::size_t>(idx)]);
+        return (hi + (lo - hi) * frac) / 255.0f;
+    };
+    dream::render::FogSettings fog;
+    fog.density = 1.0f;
+    for (std::size_t i = 0; i < 128; ++i) {
+        fog.factor[i] = static_cast<std::uint8_t>(255 - i * 2);
+        fog.delta[i] = static_cast<std::uint8_t>(253 - i * 2);
+    }
+    for (int e = -16; e <= 8; ++e) {
+        const float base = std::ldexp(1.0f, e);
+        for (int s = 0; s < 32; ++s) {
+            const float v = base * (1.0f + static_cast<float>(s) / 32.0f);
+            CHECK(dream::render::fog_table_value(fog, v) ==
+                  doctest::Approx(ref_fog(fog, v)).epsilon(1e-5));
+        }
+    }
+    CHECK(dream::render::fog_table_value(fog, 256.0f) ==
+          doctest::Approx(ref_fog(fog, 256.0f)).epsilon(1e-5));
+    CHECK(dream::render::fog_table_value(fog, 0.0f) ==
+          doctest::Approx(ref_fog(fog, 0.0f)).epsilon(1e-5));
 }

@@ -17,7 +17,10 @@
 
 namespace dream {
 class System;
+namespace render {
+struct DeviceBindings;
 }
+}  // namespace dream
 
 namespace dreamcomp {
 
@@ -61,6 +64,10 @@ struct PortInfo {
         float backdrop_cover = 0.6f;
     };
     HudRule hud;
+
+    // Optional keyboard/mouse preset used by the Controls tab's "WASD + Mouse" button.
+    // Falls back to dream::render::Bindings::wasd_mouse_preset() when null.
+    dream::render::DeviceBindings (*wasd_mouse_preset)() = nullptr;
 
     // Anything else the port wants each vblank (cheats, debug overlays...).
     void (*on_vblank)(dream::System& sys, Settings& settings) = nullptr;

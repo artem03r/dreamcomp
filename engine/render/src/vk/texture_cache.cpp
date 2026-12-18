@@ -72,12 +72,25 @@ void TextureCache::rehash_banks() {
 void TextureCache::free_retired(bool all) {
     std::size_t keep = 0;
     for (std::size_t i = 0; i < retired_.size(); ++i) {
-        if (all || retired_[i].first + kStageSlots < frame_)
-            free_entry(retired_[i].second);
-        else if (keep != i)
+        if (all || retired_[i].first + kStageSlots < frame_) {
+            Entry& e = retired_[i].second;
+            if (!all && e.image && e.memory && e.view && e.set &&
+                recycled_.size() < kMaxRecycled) {
+                recycled_.push_back({e.image, e.memory, e.view, e.set, e.image_width,
+                                     e.image_height, e.mip_levels});
+                e.image = VK_NULL_HANDLE;
+                e.memory = VK_NULL_HANDLE;
+                e.view = VK_NULL_HANDLE;
+                e.set = VK_NULL_HANDLE;
+                e.staging.destroy();
+            } else {
+                free_entry(e);
+            }
+        } else if (keep != i) {
             retired_[keep++] = std::move(retired_[i]);
-        else
+        } else {
             ++keep;
+        }
     }
     retired_.resize(keep);
 }
@@ -112,6 +125,42 @@ void TextureCache::invalidate() {
     for (auto& [key, e] : entries_) free_entry(e);
     entries_.clear();
     free_retired(true);
+    for (auto& r : recycled_) {
+        if (r.set)
+            vkFreeDescriptorSets(ctx_->device(), pool_, 1, &r.set);
+        if (r.view)
+            vkDestroyImageView(ctx_->device(), r.view, nullptr);
+        if (r.image)
+            vkDestroyImage(ctx_->device(), r.image, nullptr);
+        if (r.memory)
+            vkFreeMemory(ctx_->device(), r.memory, nullptr);
+    }
+    recycled_.clear();
+}
+
+std::uint64_t TextureCache::raw_vram_hash(const TextureInfo& info) const noexcept {
+    if (!vram_ || vram_size_ == 0 || info.address >= vram_size_)
+        return 0;
+    std::uint32_t span = info.size_bytes();
+    if (span == 0)
+        return 0;
+    // Account for mipmap base-offset padding (+1..+3 texels before the 1x1 level) so the tail
+    // bytes read by decode_texture() are always hashed without spilling into adjacent textures.
+    if (info.mipmapped)
+        span += info.vq ? 2u : 6u;
+    const std::size_t avail = vram_size_ - info.address;
+    const std::size_t len = std::min<std::size_t>(span, avail);
+    const std::uint8_t* p = vram_ + info.address;
+    std::uint64_t h = 0xCBF29CE484222325ull;
+    std::size_t i = 0;
+    for (; i + 8 <= len; i += 8) {
+        std::uint64_t w = 0;
+        std::memcpy(&w, p + i, 8);
+        h = (h ^ w) * 0x100000001B3ull;
+    }
+    for (; i < len; ++i)
+        h = (h ^ p[i]) * 0x100000001B3ull;
+    return h;
 }
 
 void TextureCache::free_entry(Entry& e) {
@@ -160,8 +209,11 @@ std::size_t TextureCache::invalidate_range(std::uint32_t begin, std::uint32_t en
         // not retried every frame, and a write cannot make it stale.
         if (bytes == 0)
             continue;
-        if (lo < end && begin < lo + bytes)
+        if (lo < end && begin < lo + bytes) {
+            if (!rendered && e.has_vram_hash && raw_vram_hash(e.info) == e.vram_hash)
+                continue;
             doomed.push_back(key);
+        }
     }
     if (doomed.empty())
         return 0;
@@ -252,33 +304,60 @@ bool TextureCache::upload(VkCommandBuffer cmd, Entry& e, const std::vector<std::
         std::memcpy(dst + offsets[l], data.data(), data.size() * 4);
     }
 
-    VkImageCreateInfo ici{};
-    ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    ici.imageType = VK_IMAGE_TYPE_2D;
-    ici.format = VK_FORMAT_R8G8B8A8_UNORM;
-    ici.extent = {width, height, 1};
-    ici.mipLevels = levels;
-    ici.arrayLayers = 1;
-    ici.samples = VK_SAMPLE_COUNT_1_BIT;
-    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (vkCreateImage(ctx_->device(), &ici, nullptr, &e.image) != VK_SUCCESS)
-        return false;
+    e.image_width = width;
+    e.image_height = height;
+    e.mip_levels = levels;
 
-    VkMemoryRequirements req{};
-    vkGetImageMemoryRequirements(ctx_->device(), e.image, &req);
-    const std::uint32_t type = find_memory_type(ctx_->physical_device(), req.memoryTypeBits,
-                                                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (type == UINT32_MAX)
-        return false;
-    VkMemoryAllocateInfo mai{};
-    mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    mai.allocationSize = req.size;
-    mai.memoryTypeIndex = type;
-    if (vkAllocateMemory(ctx_->device(), &mai, nullptr, &e.memory) != VK_SUCCESS)
-        return false;
-    vkBindImageMemory(ctx_->device(), e.image, e.memory, 0);
+    for (std::size_t i = recycled_.size(); i > 0; --i) {
+        const RecycledImage& r = recycled_[i - 1];
+        if (r.width == width && r.height == height && r.levels == levels) {
+            e.image = r.image;
+            e.memory = r.memory;
+            e.view = r.view;
+            e.set = r.set;
+            recycled_.erase(recycled_.begin() + static_cast<std::ptrdiff_t>(i - 1));
+            break;
+        }
+    }
+
+    if (!e.image) {
+        VkImageCreateInfo ici{};
+        ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        ici.imageType = VK_IMAGE_TYPE_2D;
+        ici.format = VK_FORMAT_R8G8B8A8_UNORM;
+        ici.extent = {width, height, 1};
+        ici.mipLevels = levels;
+        ici.arrayLayers = 1;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (vkCreateImage(ctx_->device(), &ici, nullptr, &e.image) != VK_SUCCESS)
+            return false;
+
+        VkMemoryRequirements req{};
+        vkGetImageMemoryRequirements(ctx_->device(), e.image, &req);
+        const std::uint32_t type = find_memory_type(ctx_->physical_device(), req.memoryTypeBits,
+                                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (type == UINT32_MAX)
+            return false;
+        VkMemoryAllocateInfo mai{};
+        mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        mai.allocationSize = req.size;
+        mai.memoryTypeIndex = type;
+        if (vkAllocateMemory(ctx_->device(), &mai, nullptr, &e.memory) != VK_SUCCESS)
+            return false;
+        vkBindImageMemory(ctx_->device(), e.image, e.memory, 0);
+
+        VkImageViewCreateInfo vci{};
+        vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        vci.image = e.image;
+        vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vci.format = VK_FORMAT_R8G8B8A8_UNORM;
+        vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
+        if (vkCreateImageView(ctx_->device(), &vci, nullptr, &e.view) != VK_SUCCESS)
+            return false;
+    }
 
     VkImageMemoryBarrier to_dst{};
     to_dst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -310,14 +389,6 @@ bool TextureCache::upload(VkCommandBuffer cmd, Entry& e, const std::vector<std::
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &to_read);
 
-    VkImageViewCreateInfo vci{};
-    vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    vci.image = e.image;
-    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vci.format = VK_FORMAT_R8G8B8A8_UNORM;
-    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
-    if (vkCreateImageView(ctx_->device(), &vci, nullptr, &e.view) != VK_SUCCESS)
-        return false;
     return true;
 }
 
@@ -462,17 +533,23 @@ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::u
         return VK_NULL_HANDLE;
     }
     e.sampler = sampler_for(tsp, tiled);
+    if (!replacement) {
+        e.vram_hash = raw_vram_hash(e.info);
+        e.has_vram_hash = true;
+    }
 
-    VkDescriptorSetAllocateInfo dsai{};
-    dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    dsai.descriptorPool = pool_;
-    dsai.descriptorSetCount = 1;
-    dsai.pSetLayouts = &layout_;
-    if (vkAllocateDescriptorSets(ctx_->device(), &dsai, &e.set) != VK_SUCCESS) {
-        ++failed;
-        error_ = "the descriptor pool is exhausted";
-        entries_.emplace(key, std::move(e));
-        return VK_NULL_HANDLE;
+    if (!e.set) {
+        VkDescriptorSetAllocateInfo dsai{};
+        dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        dsai.descriptorPool = pool_;
+        dsai.descriptorSetCount = 1;
+        dsai.pSetLayouts = &layout_;
+        if (vkAllocateDescriptorSets(ctx_->device(), &dsai, &e.set) != VK_SUCCESS) {
+            ++failed;
+            error_ = "the descriptor pool is exhausted";
+            entries_.emplace(key, std::move(e));
+            return VK_NULL_HANDLE;
+        }
     }
     VkDescriptorImageInfo image{};
     image.sampler = e.sampler;
