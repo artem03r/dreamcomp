@@ -124,6 +124,8 @@ int main(int argc, char** argv) {
             palette_ram = pvr_regs.data() + 0x1000 / 4;
             // PT_ALPHA_REF at +0x11C: the punch-through threshold the guest chose.
             geometry.alpha_ref = static_cast<float>(pvr_regs[0x11C / 4] & 0xFFu) / 255.0f;
+            // TEXT_CONTROL at +0x0E4: stride width in 32-texel units (bits 4:0).
+            geometry.stride_width = (pvr_regs[0x0E4 / 4] & 0x1Fu) * 32u;
         }
         renderer.set_memory(vram.data(), vram.size(), palette_ram, palette_format);
         if (!pvr_regs.empty() && dream::render::add_background(decoder.frame(), pvr_regs.data(),
@@ -186,7 +188,7 @@ int main(int argc, char** argv) {
         rpbi.renderArea.extent = window.extent();
         rpbi.clearValueCount = 2;
         rpbi.pClearValues = clears;
-        renderer.prepare(cmd, frame);  // textures upload outside the render pass
+        renderer.prepare(cmd, frame, geometry.stride_width);  // textures upload outside the render pass
         vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
         const VkViewport viewport{0.0f,
                                   0.0f,

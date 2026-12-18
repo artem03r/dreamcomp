@@ -21,9 +21,9 @@ load_address = 0x8C010000            # where the BIOS loads it
 link_address = 0x0C010000            # what the literal pools assume; defaults to load_address
 entry = 0x8C010000                   # first instruction, in load-address spelling
 
-[[relocations]]                      # zero or more regions the program copies and runs elsewhere
-source = 0x0C010100                  # link-space address of the first copied byte
-size = 0x3F00
+[[relocations]]                      # zero or more regions copied in RAM or loaded from an external overlay file
+source = 0x0C010100                  # link-space address of the first copied byte (or use `file = "..."` instead)
+size = 0x3F00                        # required with `source`; optional (0 = full file) with `file`
 dest = 0x8C004000                    # where the copy executes
 entry = 0x8C004000                   # optional seed inside the copy (or `entries = [...]`)
 no_fold = false                      # true: the copy is a template the program patches; read every literal at run time
@@ -77,6 +77,11 @@ release fault). Signatures cover the function's own extent, never its literal po
 `no_fold` copies still match. Later entries for a repeated `dest` are emitted as
 `<id>_reloc_<dest>_2`, `_3`, ... with function names suffixed to keep them distinct; the game's
 CMakeLists derives the same unit names from the TOML.
+
+To translate fixed-address dynamic overlays stored as separate files on the disc (for example
+`MOVIE.BIN` or `GGAM.BIN`), set `file = "extracted/fs/GGAM.BIN"` on `[[relocations]]` instead of
+`source`. `file` and `source` are mutually exclusive, `size` defaults to the full file size when
+omitted, and `dc.py setup` extracts every referenced `file` from the disc alongside `1ST_READ.BIN`.
 
 ## Symbols file (`symbols.tsv`)
 

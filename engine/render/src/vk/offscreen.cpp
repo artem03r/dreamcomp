@@ -169,7 +169,7 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
         return false;
     }
 
-    renderer.prepare(cmd_, frame);  // texture uploads happen outside the render pass
+    renderer.prepare(cmd_, frame, geometry.stride_width);  // texture uploads happen outside the render pass
 
     // The presenter may still be sampling the previous frame from this image in a command buffer
     // submitted earlier on the same queue: wait for those reads before drawing over it.

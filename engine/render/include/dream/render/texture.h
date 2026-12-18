@@ -61,6 +61,11 @@ struct TextureInfo {
 bool describe_texture(std::uint32_t tcw, std::uint32_t tsp, std::uint32_t stride_width,
                       TextureInfo& out);
 
+// Stride textures store `stride_width` texels per row in memory while vertex UVs remain
+// normalised to the enclosing TSP width (`8 << tsp_tex_u`). Returns the multiplier that maps
+// guest U onto the decoded `stride_width`-wide image, or 1.0f when no rescaling applies.
+float stride_u_scale(std::uint32_t tcw, std::uint32_t tsp, std::uint32_t stride_width) noexcept;
+
 // Decodes into `out` as RGBA8888, `width * height` texels, row 0 at the top. `palette` is the
 // 1024-entry palette memory already unpacked to RGBA8888 (see unpack_palette). Returns false when
 // the texture would read outside video memory or the format is not supported.

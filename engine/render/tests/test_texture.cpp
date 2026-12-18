@@ -358,3 +358,38 @@ TEST_CASE("the twiddled index is an x part OR a y part, for every shape the deco
                     REQUIRE(twiddle_index(x, y, w, h) ==
                             (twiddle_index(x, 0, w, h) | twiddle_index(0, y, w, h)));
 }
+
+TEST_CASE("texture: stride YUV422 uses TEXT_CONTROL width and rescales U from TSP TexU") {
+    // 320x256 stride texture inside a 512x256 TSP slot (TexU = 6 -> 512, TexV = 5 -> 256).
+    const u32 stride_tcw = make_tcw(0, 3, /*twiddled=*/false) | (1u << 25);
+    const u32 tsp = make_tsp(6, 5);
+    TextureInfo info;
+    REQUIRE(describe_texture(stride_tcw, tsp, /*stride_width=*/320, info));
+    CHECK(info.stride);
+    CHECK_FALSE(info.twiddled);
+    CHECK(info.width == 320);
+    CHECK(info.height == 256);
+    CHECK(stride_u_scale(stride_tcw, tsp, 320) == doctest::Approx(512.0f / 320.0f));
+    CHECK(stride_u_scale(make_tcw(0, 3, false), tsp, 320) == 1.0f);  // non-stride stays 1.0
+    CHECK(stride_u_scale(stride_tcw, tsp, 0) == 1.0f);               // stride=0 stays 1.0
+
+    // Fill 240 rows of 320-wide linear YUV422 (neutral chroma 128, luma = row index).
+    std::vector<std::uint8_t> big_vram(320u * 256u * 2u, 0);
+    for (u32 y = 0; y < 240; ++y)
+        for (u32 x = 0; x < 320; x += 2) {
+            const std::size_t off = (static_cast<std::size_t>(y) * 320u + x) * 2u;
+            const std::uint8_t luma = static_cast<std::uint8_t>(y);
+            big_vram[off + 0] = 128;
+            big_vram[off + 1] = luma;
+            big_vram[off + 2] = 128;
+            big_vram[off + 3] = luma;
+        }
+    std::vector<u32> pixels;
+    std::uint32_t palette[1024] = {};
+    REQUIRE(decode_texture(info, big_vram.data(), big_vram.size(), palette, pixels));
+    REQUIRE(pixels.size() == 320u * 256u);
+    for (u32 y = 0; y < 240; ++y) {
+        CHECK((pixels[y * 320u + 0] & 0xFFu) == y);
+        CHECK((pixels[y * 320u + 319] & 0xFFu) == y);
+    }
+}

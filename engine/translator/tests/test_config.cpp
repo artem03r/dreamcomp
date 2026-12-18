@@ -155,3 +155,72 @@ overlay = true
     CHECK_FALSE(c.relocations[1].no_fold);
     CHECK(c.relocations[1].overlay);
 }
+
+TEST_CASE("game config: external relocation file parses, allows optional size, rejects source") {
+    GameConfig c;
+    std::string err;
+    REQUIRE_MESSAGE(parse_game_config(R"(
+[game]
+id = "spawn"
+title = "Spawn"
+[binary]
+path = "extracted/fs/1ST_READ.BIN"
+load_address = 0x8C010000
+link_address = 0x0C010000
+entry = 0x8C010000
+[[relocations]]
+file = "extracted/fs/GGAM.BIN"
+dest = 0x8C558000
+entries = [0x8C5806E0]
+overlay = true
+[[relocations]]
+file = "extracted/fs/MOVIE.BIN"
+size = 0xDA0
+dest = 0x8C458000
+overlay = true
+)",
+                                      "/games/spawn", c, err),
+                    err);
+    REQUIRE(c.relocations.size() == 2);
+    REQUIRE(c.relocations[0].file.has_value());
+    CHECK(*c.relocations[0].file == std::filesystem::path("/games/spawn/extracted/fs/GGAM.BIN"));
+    CHECK(c.relocations[0].source == 0u);
+    CHECK(c.relocations[0].size == 0u);
+    CHECK(c.relocations[0].dest == 0x8C558000u);
+    CHECK(c.relocations[0].entries == std::vector<std::uint32_t>{0x8C5806E0u});
+    CHECK(c.relocations[0].overlay);
+    REQUIRE(c.relocations[1].file.has_value());
+    CHECK(c.relocations[1].size == 0xDA0u);
+    CHECK(c.relocations[1].dest == 0x8C458000u);
+
+    CHECK_FALSE(parse_game_config(R"(
+[game]
+id = "x"
+title = "X"
+[binary]
+path = "1ST_READ.BIN"
+load_address = 0x8C010000
+entry = 0x8C010000
+[[relocations]]
+file = "extracted/fs/GGAM.BIN"
+source = 0x0C010100
+dest = 0x8C558000
+)",
+                                  ".", c, err));
+    CHECK(err.find("cannot both be set") != std::string::npos);
+
+    CHECK_FALSE(parse_game_config(R"(
+[game]
+id = "x"
+title = "X"
+[binary]
+path = "1ST_READ.BIN"
+load_address = 0x8C010000
+entry = 0x8C010000
+[[relocations]]
+file = ""
+dest = 0x8C558000
+)",
+                                  ".", c, err));
+    CHECK(err.find("must not be empty") != std::string::npos);
+}

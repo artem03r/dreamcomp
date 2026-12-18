@@ -133,10 +133,28 @@ bool finish(const toml::table& t, const std::filesystem::path& dir, GameConfig& 
             }
             Relocation r;
             const toml::table& rv = *rt;  // GCC finds node_view(const table&) ambiguous
-            if (!get_u32(rv["source"], "relocations.source", r.source, error, true) ||
-                !get_u32(rv["size"], "relocations.size", r.size, error, true) ||
-                !get_u32(rv["dest"], "relocations.dest", r.dest, error, true))
+            std::string rel_file;
+            if (!get_str(rv["file"], "relocations.file", rel_file, error, false))
                 return false;
+            if (rv["file"]) {
+                if (rel_file.empty()) {
+                    error = "relocations.file must not be empty";
+                    return false;
+                }
+                if (rv["source"]) {
+                    error = "relocations.file and relocations.source cannot both be set";
+                    return false;
+                }
+                r.file = dir / rel_file;
+                if (!get_u32(rv["size"], "relocations.size", r.size, error, false) ||
+                    !get_u32(rv["dest"], "relocations.dest", r.dest, error, true))
+                    return false;
+            } else {
+                if (!get_u32(rv["source"], "relocations.source", r.source, error, true) ||
+                    !get_u32(rv["size"], "relocations.size", r.size, error, true) ||
+                    !get_u32(rv["dest"], "relocations.dest", r.dest, error, true))
+                    return false;
+            }
             std::uint32_t en = 0;
             if (rv["entry"]) {
                 if (!get_u32(rv["entry"], "relocations.entry", en, error, true))

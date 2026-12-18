@@ -182,6 +182,17 @@ bool describe_texture(std::uint32_t tcw, std::uint32_t tsp, std::uint32_t stride
     return true;
 }
 
+float stride_u_scale(std::uint32_t tcw, std::uint32_t tsp, std::uint32_t stride_width) noexcept {
+    if (tcw_stride_sel(tcw) == 0 || stride_width == 0 || tcw_vq(tcw) != 0)
+        return 1.0f;
+    const PixelFormat fmt = static_cast<PixelFormat>(tcw_pixel_format(tcw));
+    if (fmt == PixelFormat::Palette4 || fmt == PixelFormat::Palette8 ||
+        fmt == PixelFormat::Reserved)
+        return 1.0f;
+    const u32 tsp_w = 8u << tsp_tex_u(tsp);
+    return static_cast<float>(tsp_w) / static_cast<float>(stride_width);
+}
+
 void unpack_palette(const std::uint32_t* palette_ram, PaletteFormat format, std::uint32_t* out) {
     for (unsigned i = 0; i < 1024; ++i) {
         const u32 w = palette_ram[i];

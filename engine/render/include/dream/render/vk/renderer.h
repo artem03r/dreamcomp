@@ -37,6 +37,9 @@ struct FrameGeometry {
     bool autosort = true;
     // Fog registers (dreamcomp): colours, density and the 128-entry table.
     FogSettings fog;
+    // Stride width in texels from TEXT_CONTROL (PVR + 0x0E4 bits 4:0 * 32), used by stride
+    // textures (TCW.StrideSelect = 1). Zero leaves TSP TexU in charge.
+    std::uint32_t stride_width = 0;
 };
 
 class Renderer {
@@ -71,7 +74,7 @@ public:
     void draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry& geometry,
               VkExtent2D target);
     // Decodes and uploads every texture the frame needs. Call outside the render pass.
-    void prepare(VkCommandBuffer upload, const Frame& frame);
+    void prepare(VkCommandBuffer upload, const Frame& frame, std::uint32_t stride_width = 0);
     // Bring-up aid: draw every list with blending off, to see the geometry a frame contains
     // without transparency hiding any of it.
     bool draw_all_lists = false;

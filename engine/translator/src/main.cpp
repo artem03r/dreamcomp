@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -390,7 +391,8 @@ void write_functions_json(const std::string& path,
 int translate_view(const dream::translator::GameConfig& cfg, const dream::translator::Image& img,
                    const std::vector<std::uint32_t>& seeds, const std::string& stem,
                    const std::filesystem::path& out_dir, const dream::translator::EmitOptions& opt,
-                   const dream::translator::SymbolTable* syms) {
+                   const dream::translator::SymbolTable* syms,
+                   std::set<std::uint32_t>* matched_hooks = nullptr) {
     dream::translator::DiscoverOptions dopt;
     dopt.seeds = seeds;
     dopt.follow_pointers = cfg.pointers;
@@ -410,43 +412,48 @@ int translate_view(const dream::translator::GameConfig& cfg, const dream::transl
     std::size_t named = 0;
     if (syms)
         named = dream::translator::apply_symbols(*syms, fns);
-    // [hooks] (dreamcomp): "name" hooks entry and exit, "name@entry" / "name@exit" one side. Only
-    // the main image view carries hooks; an address that is not a function entry here is fatal,
-    // because a hook that silently never fires is the worst outcome.
-    if (!opt.overlay && stem.find("_reloc_") == std::string::npos) {
-        for (const auto& [addr, spec] : cfg.hooks) {
-            const std::uint32_t at = to_link_space(cfg, addr);
-            std::string name = spec;
-            bool entry = true, exit = true;
-            if (const auto pos = spec.find('@'); pos != std::string::npos) {
-                name = spec.substr(0, pos);
-                const std::string side = spec.substr(pos + 1);
-                entry = side == "entry";
-                exit = side == "exit";
-                if (!entry && !exit) {
-                    std::fprintf(stderr, "[hooks] 0x%08x: \"%s\": side must be @entry or @exit\n",
-                                 addr, spec.c_str());
-                    return 2;
-                }
-            }
-            bool found = false;
-            for (auto& f : fns) {
-                if (f.entry != at)
-                    continue;
-                f.hook = name;
-                f.hook_entry = entry;
-                f.hook_exit = exit;
-                found = true;
-            }
-            if (!found) {
-                std::fprintf(stderr,
-                             "[hooks] 0x%08x (%s): not the entry of any discovered function; "
-                             "seed it in [functions] extra or fix the address\n",
-                             addr, name.c_str());
+    // [hooks] (dreamcomp): "name" hooks entry and exit, "name@entry" / "name@exit" one side. Hooks
+    // attach in whichever view (main binary or relocation/overlay) contains the target function;
+    // `cmd_game` verifies every configured hook matched at least one view so a hook never silently
+    // becomes a no-op.
+    for (const auto& [addr, spec] : cfg.hooks) {
+        const std::uint32_t at = to_link_space(cfg, addr);
+        std::string name = spec;
+        bool entry = true, exit = true;
+        if (const auto pos = spec.find('@'); pos != std::string::npos) {
+            name = spec.substr(0, pos);
+            const std::string side = spec.substr(pos + 1);
+            entry = side == "entry";
+            exit = side == "exit";
+            if (!entry && !exit) {
+                std::fprintf(stderr, "[hooks] 0x%08x: \"%s\": side must be @entry or @exit\n",
+                             addr, spec.c_str());
                 return 2;
             }
-            std::printf("hook %s on 0x%08x (%s%s%s)\n", name.c_str(), at, entry ? "entry" : "",
-                        entry && exit ? "+" : "", exit ? "exit" : "");
+        }
+        if (!img.contains(at, 2))
+            continue;
+        bool found = false;
+        for (auto& f : fns) {
+            if (f.entry != at)
+                continue;
+            f.hook = name;
+            f.hook_entry = entry;
+            f.hook_exit = exit;
+            found = true;
+        }
+        if (found) {
+            if (matched_hooks)
+                matched_hooks->insert(addr);
+            std::printf("hook %s on 0x%08x (%s%s%s) [%s]\n", name.c_str(), at,
+                        entry ? "entry" : "", entry && exit ? "+" : "", exit ? "exit" : "",
+                        stem.c_str());
+        } else if (!matched_hooks) {
+            std::fprintf(stderr,
+                         "[hooks] 0x%08x (%s): not the entry of any discovered function; "
+                         "seed it in [functions] extra or fix the address\n",
+                         addr, name.c_str());
+            return 2;
         }
     }
     if (opt.overlay) {
@@ -532,21 +539,41 @@ int cmd_game(int argc, char** argv) {
     std::filesystem::create_directories(out_dir);
     std::vector<std::uint32_t> seeds{to_link_space(cfg, cfg.entry)};
     for (std::uint32_t a : cfg.extra_functions) seeds.push_back(to_link_space(cfg, a));
-    int rc = translate_view(cfg, img, seeds, cfg.id, out_dir, opt, cfg.symbols ? &syms : nullptr);
-    // Relocated copies: the same bytes viewed at the address they execute from. A destination
-    // that appears more than once (overlays) numbers its later units _2, _3, ...; the game's
-    // CMakeLists derives the same names from the TOML.
+    std::set<std::uint32_t> matched_hooks;
+    int rc = translate_view(cfg, img, seeds, cfg.id, out_dir, opt, cfg.symbols ? &syms : nullptr,
+                            &matched_hooks);
+    // Relocated copies: the same bytes viewed at the address they execute from (either sliced out
+    // of the main image via `source`, or loaded from an external overlay binary via `file`). A
+    // destination that appears more than once (overlays) numbers its later units _2, _3, ...; the
+    // game's CMakeLists derives the same names from the TOML.
     std::map<std::uint32_t, int> dest_count;
     for (const auto& rel : cfg.relocations) {
-        const std::uint32_t off = rel.source - img.base;
-        if (rel.source < img.base || off + rel.size > img.bytes.size()) {
-            std::fprintf(stderr, "relocation source 0x%08x+0x%x is outside the image\n", rel.source,
-                         rel.size);
-            return 2;
-        }
+        const std::uint32_t view_base =
+            (rel.dest & 0x1FFFFFFFu) | (cfg.link_address & 0xE0000000u);
         dream::translator::Image view;
-        view.base = (rel.dest & 0x1FFFFFFFu) | (cfg.link_address & 0xE0000000u);
-        view.bytes.assign(img.bytes.begin() + off, img.bytes.begin() + off + rel.size);
+        if (rel.file) {
+            if (!load_image(rel.file->string(), view_base, view)) {
+                std::fprintf(stderr, "cannot read %s\n", rel.file->string().c_str());
+                return 2;
+            }
+            if (rel.size != 0) {
+                if (rel.size > view.bytes.size()) {
+                    std::fprintf(stderr, "relocation size 0x%x exceeds %s (%zu bytes)\n",
+                                 rel.size, rel.file->string().c_str(), view.bytes.size());
+                    return 2;
+                }
+                view.bytes.resize(rel.size);
+            }
+        } else {
+            const std::uint32_t off = rel.source - img.base;
+            if (rel.source < img.base || off + rel.size > img.bytes.size()) {
+                std::fprintf(stderr, "relocation source 0x%08x+0x%x is outside the image\n",
+                             rel.source, rel.size);
+                return 2;
+            }
+            view.base = view_base;
+            view.bytes.assign(img.bytes.begin() + off, img.bytes.begin() + off + rel.size);
+        }
         char stem[80];
         const int nth = ++dest_count[rel.dest];
         if (nth == 1)
@@ -563,7 +590,16 @@ int cmd_game(int argc, char** argv) {
             view_opt.fold_literals = false;
         view_opt.overlay = rel.overlay;
         rc |= translate_view(cfg, view, seeds_r, stem, out_dir, view_opt,
-                             cfg.symbols ? &syms : nullptr);
+                             cfg.symbols ? &syms : nullptr, &matched_hooks);
+    }
+    for (const auto& [addr, spec] : cfg.hooks) {
+        if (!matched_hooks.contains(addr)) {
+            std::fprintf(stderr,
+                         "[hooks] 0x%08x (%s): not the entry of any discovered function; "
+                         "seed it in [functions] extra or relocation entries, or fix the address\n",
+                         addr, spec.c_str());
+            return 2;
+        }
     }
     return rc;
 }

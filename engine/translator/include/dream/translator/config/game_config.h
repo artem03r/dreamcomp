@@ -13,8 +13,9 @@
 namespace dream::translator {
 
 struct Relocation {
+    std::optional<std::filesystem::path> file;  // external binary path (resolved); mutually exclusive with `source`
     std::uint32_t source = 0;  // link-space address of the first byte copied
-    std::uint32_t size = 0;
+    std::uint32_t size = 0;    // required for `source`; optional (0 = full file) for `file`
     std::uint32_t dest = 0;              // address the copy executes at
     std::vector<std::uint32_t> entries;  // discovery seeds inside the copy (`entry` or `entries`)
     bool no_fold =

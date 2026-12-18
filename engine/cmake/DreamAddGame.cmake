@@ -85,11 +85,25 @@ function(dream_add_game id)
     set(_symbols ${_dir}/symbols.tsv)
   endif()
 
+  # External overlay binaries referenced by `[[relocations]] file = "..."` are tracked as
+  # dependencies and skip translation cleanly when not extracted yet.
+  set(_reloc_files "")
+  string(REGEX MATCHALL "file[ \t]*=[ \t]*\"([^\"]+)\"" _file_matches "${_toml}")
+  foreach(_fm IN LISTS _file_matches)
+    if(_fm MATCHES "\"([^\"]+)\"")
+      set(_rf "${_dir}/${CMAKE_MATCH_1}")
+      if(NOT EXISTS "${_rf}")
+        return()
+      endif()
+      list(APPEND _reloc_files "${_rf}")
+    endif()
+  endforeach()
+
   separate_arguments(DREAM_TRANSLATE_EXTRA_FLAGS)
   add_custom_command(
     OUTPUT ${_units} ${_headers}
     COMMAND dream-translate game --config ${_toml_path} --out-dir ${_gen} ${DREAM_TRANSLATE_EXTRA_FLAGS}
-    DEPENDS dream-translate ${_toml_path} ${_symbols} ${_bin}
+    DEPENDS dream-translate ${_toml_path} ${_symbols} ${_bin} ${_reloc_files}
     COMMENT "Translating ${ARG_TITLE}"
     VERBATIM)
 

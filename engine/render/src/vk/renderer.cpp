@@ -351,7 +351,7 @@ void Renderer::set_memory(const std::uint8_t* vram, std::size_t vram_size,
 
 // Textures are decoded and uploaded before the render pass begins, because a copy cannot be
 // recorded inside one. The descriptor sets are remembered for the draw that follows.
-void Renderer::prepare(VkCommandBuffer upload, const Frame& frame) {
+void Renderer::prepare(VkCommandBuffer upload, const Frame& frame, std::uint32_t stride_width) {
     frame_sets_.clear();
     fallback_set_ = textures_.fallback(upload);
     // Two passes, because whether a texture is addressed with repeat or clamp is a property of
@@ -374,7 +374,7 @@ void Renderer::prepare(VkCommandBuffer upload, const Frame& frame) {
             u.tiled = u.tiled || polygon_tiles(frame, p);
         }
     for (const auto& [key, u] : used)
-        frame_sets_[key] = textures_.get(upload, u.tcw, u.tsp, u.tiled);
+        frame_sets_[key] = textures_.get(upload, u.tcw, u.tsp, u.tiled, stride_width);
 }
 
 void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry& geometry,
@@ -409,6 +409,22 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         unpack_colour(v.offset, out + 9);
         out[13] = table_fog ? fog_table_value(geometry.fog, v.z) : 0.0f;
         out += kFloatsPerVertex;
+    }
+    // Stride textures upload at `stride_width` while guest UVs remain normalised to TSP TexU, so
+    // scale U per polygon (each polygon owns a disjoint [first, first + count) slice).
+    if (geometry.stride_width != 0) {
+        for (const auto& list : frame.lists)
+            for (const Polygon& p : list) {
+                if (!pcw_texture(p.pcw))
+                    continue;
+                const float scale_u = stride_u_scale(p.tcw, p.tsp, geometry.stride_width);
+                if (scale_u == 1.0f)
+                    continue;
+                const std::size_t end =
+                    std::min(frame.vertices.size(), static_cast<std::size_t>(p.first) + p.count);
+                for (std::size_t i = p.first; i < end; ++i)
+                    staging_[i * kFloatsPerVertex + 3] *= scale_u;
+            }
     }
     const VkDeviceSize bytes = staging_.size() * sizeof(float);
     // A ring of vertex buffers (dreamcomp): with renders pipelined, and with an interpolated

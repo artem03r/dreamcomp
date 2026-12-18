@@ -176,16 +176,31 @@ def cmd_setup(a) -> int:
     for line in from_toml.splitlines():
         if line.strip().startswith("sha1_1st_read"):
             want = line.split("=", 1)[1].split("#")[0].strip().strip('"')
-    # Only the boot executable is extracted: the translator needs it at build time, and at run
-    # time everything else is read off the disc image itself.
+    import tomllib
+    cfg_toml = tomllib.loads(from_toml)
+    reloc_files = [r["file"] for r in cfg_toml.get("relocations", []) if r.get("file")]
+    # Extract the boot executable and any external overlay binaries declared via
+    # `[[relocations]] file = "..."` so `dream-translate game` can translate them at build time.
     sys.path.insert(0, os.path.join(ROOT, "engine", "tools", "dcdisc"))
     from dcdisc import open_image
     from dcdisc.ipbin import parse_ipbin, read_ipbin
     from dcdisc.iso9660 import Iso9660
     from dcdisc.scramble import descramble
+    extracted_relocs: list[tuple[str, str, int]] = []
     with open_image(disc) as img:
         ip = parse_ipbin(read_ipbin(img))
-        data = Iso9660(img).read_path(ip.boot_filename)
+        iso = Iso9660(img)
+        data = iso.read_path(ip.boot_filename)
+        for rel_file in reloc_files:
+            rel_norm = rel_file.replace("\\", "/")
+            disc_path = (rel_norm[len("extracted/fs/"):] if rel_norm.startswith("extracted/fs/")
+                         else os.path.basename(rel_norm))
+            dst_path = os.path.join(info["dir"], "game", rel_norm)
+            os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+            rdata = iso.read_path(disc_path)
+            with open(dst_path, "wb") as rf:
+                rf.write(rdata)
+            extracted_relocs.append((disc_path, dst_path, len(rdata)))
     if ip.hardware_id.startswith("SEGA SEGAKATANA") is False:
         print(f"warning: IP.BIN hardware id is {ip.hardware_id!r}")
     got = hashlib.sha1(data).hexdigest()
@@ -198,6 +213,8 @@ def cmd_setup(a) -> int:
         f.write(data)
     print(f"{ip.title} {ip.product_number} {ip.product_version}: boot file {ip.boot_filename}, "
           f"{len(data)} bytes -> {boot}")
+    for disc_path, dst_path, rsize in extracted_relocs:
+        print(f"overlay file: {disc_path}, {rsize} bytes -> {dst_path}")
     if want and got != want:
         sys.exit(f"boot binary SHA-1 {got} does not match this port ({want}): wrong release or revision")
     print(f"boot binary verified: sha1 {got}")
