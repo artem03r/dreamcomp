@@ -3,6 +3,9 @@
 // pinned rather than assumed.
 #include "dream/render/input.h"
 
+#include <algorithm>
+#include <vector>
+
 #include "doctest.h"
 
 using namespace dream::render;
@@ -185,35 +188,69 @@ TEST_CASE("mouse_aim and mouse_sensitivity serialize, round-trip, and clamp") {
     CHECK(bad_warn.find("mouse_sensitivity") != std::string::npos);
 }
 
-TEST_CASE("wasd_mouse_preset configures WASD+arrows and mouse buttons without altering defaults") {
+TEST_CASE("wasd_mouse_preset configures conflict-free WASD+Mouse layout and migrates legacy duplicates") {
     const Bindings d = Bindings::defaults();
     CHECK(d.keyboard[PadControl::StickUp].text() == "key:Up");
     CHECK(d.keyboard[PadControl::A].text() == "key:Z");
 
     const DeviceBindings p = Bindings::wasd_mouse_preset();
     CHECK(p[PadControl::StickUp].text() == "key:W");
-    CHECK(p.slot(PadControl::StickUp, 1).text() == "key:Up");
+    CHECK_FALSE(p.slot(PadControl::StickUp, 1).bound());
     CHECK(p[PadControl::StickDown].text() == "key:S");
-    CHECK(p.slot(PadControl::StickDown, 1).text() == "key:Down");
+    CHECK_FALSE(p.slot(PadControl::StickDown, 1).bound());
     CHECK(p[PadControl::StickLeft].text() == "key:A");
-    CHECK(p.slot(PadControl::StickLeft, 1).text() == "key:Left");
+    CHECK_FALSE(p.slot(PadControl::StickLeft, 1).bound());
     CHECK(p[PadControl::StickRight].text() == "key:D");
-    CHECK(p.slot(PadControl::StickRight, 1).text() == "key:Right");
+    CHECK_FALSE(p.slot(PadControl::StickRight, 1).bound());
 
     CHECK(p[PadControl::Up].text() == "key:Up");
     CHECK(p[PadControl::Down].text() == "key:Down");
     CHECK(p[PadControl::Left].text() == "key:Left");
     CHECK(p[PadControl::Right].text() == "key:Right");
 
-    CHECK(p[PadControl::RightTrigger].text() == "mouse:left");
-    CHECK(p.slot(PadControl::RightTrigger, 1).text() == "key:Right Ctrl");
-    CHECK(p[PadControl::LeftTrigger].text() == "mouse:right");
+    CHECK(p[PadControl::LeftTrigger].text() == "key:Z");
+    CHECK(p[PadControl::RightTrigger].text() == "key:C");
+    CHECK_FALSE(p.slot(PadControl::RightTrigger, 1).bound());
 
-    CHECK(p[PadControl::A].text() == "key:Space");
-    CHECK(p.slot(PadControl::A, 1).text() == "mouse:left");
-    CHECK(p[PadControl::B].text() == "key:Left Shift");
-    CHECK(p.slot(PadControl::B, 1).text() == "mouse:right");
+    CHECK(p[PadControl::A].text() == "mouse:left");
+    CHECK(p.slot(PadControl::A, 1).text() == "key:Space");
+    CHECK(p[PadControl::B].text() == "mouse:right");
+    CHECK(p.slot(PadControl::B, 1).text() == "key:Left Shift");
     CHECK(p[PadControl::X].text() == "key:E");
     CHECK(p[PadControl::Y].text() == "key:Q");
     CHECK(p[PadControl::Start].text() == "key:Return");
+
+    // Enforce zero duplicate physical bindings across all controls and slots in the preset.
+    std::vector<std::string> seen;
+    for (unsigned i = 0; i < kPadControlCount; ++i) {
+        const auto ctrl = static_cast<PadControl>(i);
+        for (unsigned slot = 0; slot < kBindingSlots; ++slot) {
+            const Binding& b = p.slot(ctrl, slot);
+            if (!b.bound())
+                continue;
+            const std::string t = b.text();
+            CHECK(std::find(seen.begin(), seen.end(), t) == seen.end());
+            seen.push_back(t);
+        }
+    }
+
+    // Legacy v0.1.0 duplicate preset migration removes LMB/RMB conflicts automatically.
+    const std::string legacy =
+        "version = 1\n"
+        "[keyboard]\n"
+        "a = key:Space\n"
+        "b = key:Left Shift\n"
+        "ltrigger = mouse:right\n"
+        "rtrigger = mouse:left\n"
+        "a.2 = mouse:left\n"
+        "b.2 = mouse:right\n"
+        "rtrigger.2 = key:Right Ctrl\n";
+    const Bindings migrated = Bindings::from_text(legacy);
+    CHECK(migrated.keyboard[PadControl::A].text() == "mouse:left");
+    CHECK(migrated.keyboard.slot(PadControl::A, 1).text() == "key:Space");
+    CHECK(migrated.keyboard[PadControl::B].text() == "mouse:right");
+    CHECK(migrated.keyboard.slot(PadControl::B, 1).text() == "key:Left Shift");
+    CHECK(migrated.keyboard[PadControl::LeftTrigger].text() == "key:Z");
+    CHECK(migrated.keyboard[PadControl::RightTrigger].text() == "key:C");
+    CHECK_FALSE(migrated.keyboard.slot(PadControl::RightTrigger, 1).bound());
 }

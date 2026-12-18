@@ -662,7 +662,7 @@ std::string MenuUi::tab_general() {
                     "turns rumble off.",
                     true);
     s += row_radio("fps", "Frame rate", {{"auto", "Auto"}, {"120", "120"}, {"60", "60"}},
-                   draft_.get("fps", "auto"),
+                   draft_.get("fps", (cfg_.port && cfg_.port->default_fps) ? cfg_.port->default_fps : "auto"),
                    "<b>Auto</b> blends an in-between frame between the game's frames on displays "
                    "of 120 Hz or more.<br/><b>120</b>: always blend.<br/><b>60</b>: only the "
                    "game's own frames.<br/><br/>The game itself always runs at 60.",
@@ -828,10 +828,10 @@ std::string MenuUi::controls_footer() {
             ? "Sets WASD movement, independent mouse aim, Left Click to attack/fire (X), "
               "Space to jump (A), Right Click camera/lock-off (L), Shift (B), Q (Y), and E (R)."
             : indep
-                  ? "Sets WASD chassis movement, independent mouse turret aim, "
-                    "Left/Right mouse buttons to fire, Space (A), and Shift (B)."
-                  : "Sets WASD movement, Space (A), Shift (B), mouse aim on, and Left/Right "
-                    "mouse clicks to triggers and fire.",
+                  ? "Sets WASD movement, Arrows D-Pad, LMB (A) / RMB (B), Space / Shift alt, Z / C "
+                    "triggers, E (X), Q (Y), and independent mouse turret aim."
+                  : "Sets WASD movement, Arrows D-Pad, LMB (A) / RMB (B), Space / Shift alt, Z / C "
+                    "triggers, E (X), Q (Y), and mouse aim on.",
         true};
     descs_["c-reset"] = {"Reset to defaults",
                          std::string("Puts every binding in the ") +
@@ -1255,7 +1255,12 @@ void MenuUi::adjust(const std::string& key, int step) {
     } else if (key == "fit") {
         draft_.set("fit", cycle(fit_choices(), draft_.get("fit", "crop"), step));
     } else if (key == "fps") {
-        draft_.set("fps", cycle(fps_choices(), draft_.get("fps", "auto"), step));
+        draft_.set("fps",
+                   cycle(fps_choices(),
+                         draft_.get("fps", (cfg_.port && cfg_.port->default_fps)
+                                               ? cfg_.port->default_fps
+                                               : "auto"),
+                         step));
     } else if (key == "frame_timing") {
         draft_.set("frame_timing", cycle({{"display", ""}, {"exact", ""}},
                                          draft_.get("frame_timing", "display"), step));

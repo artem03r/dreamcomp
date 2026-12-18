@@ -32,6 +32,7 @@ struct PortInfo {
     unsigned players = 4;         // player cards in the Controls tab (1..4, Maple ports A-D)
     bool show_mods = true;        // false hides the launcher/panel Mods option when unused
     bool independent_aim = false; // true when the port routes Mouse aim / Right Stick independently
+    const char* default_fps = "auto";  // default "fps" setting ("auto", "120", or "60")
 
     // Widescreen. Called every vblank on the guest thread with the target aspect ratio (4/3 means
     // off: restore the original), so it can re-assert values the game recomputes. `anamorphic`

@@ -204,27 +204,22 @@ DeviceBindings Bindings::wasd_mouse_preset() {
     auto mouse = [](const char* name) { return Binding{BindSource::MouseButton, name, 1}; };
 
     d[PadControl::StickUp] = key("W");
-    d.slot(PadControl::StickUp, 1) = key("Up");
     d[PadControl::StickDown] = key("S");
-    d.slot(PadControl::StickDown, 1) = key("Down");
     d[PadControl::StickLeft] = key("A");
-    d.slot(PadControl::StickLeft, 1) = key("Left");
     d[PadControl::StickRight] = key("D");
-    d.slot(PadControl::StickRight, 1) = key("Right");
 
     d[PadControl::Up] = key("Up");
     d[PadControl::Down] = key("Down");
     d[PadControl::Left] = key("Left");
     d[PadControl::Right] = key("Right");
 
-    d[PadControl::RightTrigger] = mouse("left");
-    d.slot(PadControl::RightTrigger, 1) = key("Right Ctrl");
-    d[PadControl::LeftTrigger] = mouse("right");
+    d[PadControl::LeftTrigger] = key("Z");
+    d[PadControl::RightTrigger] = key("C");
 
-    d[PadControl::A] = key("Space");
-    d.slot(PadControl::A, 1) = mouse("left");
-    d[PadControl::B] = key("Left Shift");
-    d.slot(PadControl::B, 1) = mouse("right");
+    d[PadControl::A] = mouse("left");
+    d.slot(PadControl::A, 1) = key("Space");
+    d[PadControl::B] = mouse("right");
+    d.slot(PadControl::B, 1) = key("Left Shift");
     d[PadControl::X] = key("E");
     d[PadControl::Y] = key("Q");
     d[PadControl::Start] = key("Return");
@@ -341,6 +336,21 @@ Bindings Bindings::from_text(std::string_view text, std::string* warnings) {
             continue;
         }
         current->slot(c, slot) = b;
+    }
+    // Migrate v0.1.0 WASD+Mouse duplicate preset where mouse clicks triggered both fire and triggers.
+    if (out.keyboard[PadControl::RightTrigger].text() == "mouse:left" &&
+        out.keyboard.slot(PadControl::A, 1).text() == "mouse:left") {
+        out.keyboard[PadControl::RightTrigger] = Binding{BindSource::Key, "C", 1};
+        if (out.keyboard.slot(PadControl::RightTrigger, 1).text() == "key:Right Ctrl")
+            out.keyboard.slot(PadControl::RightTrigger, 1) = Binding{};
+        out.keyboard[PadControl::A] = Binding{BindSource::MouseButton, "left", 1};
+        out.keyboard.slot(PadControl::A, 1) = Binding{BindSource::Key, "Space", 1};
+    }
+    if (out.keyboard[PadControl::LeftTrigger].text() == "mouse:right" &&
+        out.keyboard.slot(PadControl::B, 1).text() == "mouse:right") {
+        out.keyboard[PadControl::LeftTrigger] = Binding{BindSource::Key, "Z", 1};
+        out.keyboard[PadControl::B] = Binding{BindSource::MouseButton, "right", 1};
+        out.keyboard.slot(PadControl::B, 1) = Binding{BindSource::Key, "Left Shift", 1};
     }
     return out;
 }

@@ -314,7 +314,8 @@ public:
         // Frame rate (docs/INTERPOLATION.md): auto blends a frame between game frames on displays
         // above 60 Hz; 120 forces it; 60 is the game's own rate only.
         if (!has_flag(args, "--interpolate") && !has_flag(args, "--interpolate-auto")) {
-            const std::string fps = g_settings.get("fps", "auto");
+            const std::string fps = g_settings.get(
+                "fps", (g_port && g_port->default_fps) ? g_port->default_fps : "auto");
             if (fps == "auto")
                 args.push_back("--interpolate-auto");
             else if (fps == "120")

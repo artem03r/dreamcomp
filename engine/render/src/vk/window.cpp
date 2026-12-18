@@ -513,6 +513,7 @@ bool Window::poll() {
     // A capture consumes the physical input that ends it, so the key being bound does not also
     // reach the game on the same frame.
     bool captured_this_poll = false;
+    bool had_mouse_down = false;
     std::vector<SDL_Event> batch;
     if (threaded_) {
         if (queue_) {
@@ -578,6 +579,7 @@ bool Window::poll() {
                     }
                 } else if (ev.button.button < 32) {
                     mouse_buttons_ |= (1u << ev.button.button);
+                    had_mouse_down = true;
                 }
                 break;
             case SDL_EVENT_MOUSE_BUTTON_UP:
@@ -687,6 +689,16 @@ bool Window::poll() {
         }
         mouse_dx_ = 0.0f;
         mouse_dy_ = 0.0f;
+    }
+    if (!game_input_blocked_ && !capturing_ && !had_mouse_down && window_ &&
+        ((SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS) != 0)) {
+        const SDL_MouseButtonFlags live = SDL_GetMouseState(nullptr, nullptr);
+        std::uint32_t synced = 0;
+        for (Uint8 b = 1; b <= 5; ++b) {
+            if ((live & SDL_BUTTON_MASK(b)) != 0)
+                synced |= (1u << b);
+        }
+        mouse_buttons_ = synced;
     }
     if (game_input_blocked_)
         mouse_buttons_ = 0;
