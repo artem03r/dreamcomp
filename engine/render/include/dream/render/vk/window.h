@@ -115,7 +115,15 @@ public:
         int mouse_sensitivity = 50;
         bool mouse_aim_active = false;
     };
-    void set_mouse_to_stick(bool on) noexcept { mouse_to_stick_ = on; }
+    void set_mouse_to_stick(bool on) noexcept {
+        if (mouse_to_stick_ == on)
+            return;
+        mouse_to_stick_ = on;
+        mouse_stick_x_ = 0.0f;
+        mouse_stick_y_ = 0.0f;
+        aim_mouse_dx_ = 0.0f;
+        aim_mouse_dy_ = 0.0f;
+    }
     AimState consume_aim() noexcept;
     // Refresh rate of the display the window is on, in Hz; 0 when unknown (dreamcomp).
     float refresh_rate() const noexcept;
