@@ -694,7 +694,12 @@ VkPipeline Renderer::modvol_pipeline(ModVol mode, std::uint32_t cull) {
     ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
     ds.depthTestEnable = (mode == ModVol::Xor || mode == ModVol::Or) ? VK_TRUE : VK_FALSE;
     ds.depthWriteEnable = VK_FALSE;
-    ds.depthCompareOp = VK_COMPARE_OP_GREATER;  // nearer is larger, as for the geometry
+    // Use Z-fail (LESS_OR_EQUAL) for closed ModVol::Xor volumes so near-plane clipping
+    // or cameras inside a volume do not invert distant geometry; keep Z-pass for open Or volumes.
+    const bool modvol_zpass = std::getenv("DREAM_MODVOL_ZPASS") != nullptr;
+    ds.depthCompareOp = (mode == ModVol::Xor && !modvol_zpass)
+                            ? VK_COMPARE_OP_LESS_OR_EQUAL
+                            : VK_COMPARE_OP_GREATER;
     ds.stencilTestEnable = VK_TRUE;
     ds.front = so;
     ds.back = so;
@@ -812,7 +817,7 @@ void Renderer::draw_modifier_volumes(VkCommandBuffer cmd, const Frame& frame,
             vkCmdDraw(cmd, static_cast<std::uint32_t>((end - first) * 3), 1,
                       static_cast<std::uint32_t>(first * 3), 0);
         if (mv_mode == 1 || mv_mode == 2) {
-            if (bind(modvol_pipeline(mv_mode == 1 ? ModVol::Inclusion : ModVol::Exclusion, cull)))
+            if (bind(modvol_pipeline(mv_mode == 1 ? ModVol::Inclusion : ModVol::Exclusion, 0)))
                 vkCmdDraw(cmd, static_cast<std::uint32_t>((end - base) * 3), 1,
                           static_cast<std::uint32_t>(base * 3), 0);
             base = SIZE_MAX;
