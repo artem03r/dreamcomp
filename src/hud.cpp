@@ -209,7 +209,8 @@ void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float a
     };
     auto eligible = [&](const dream::render::Polygon& p, float z) {
         const std::uint32_t type = type_of(p);
-        return type == 5u || (rule.polygons && type == 4u && z >= rule.polygon_min_z);
+        return type == 5u || (rule.polygons && type == 4u && z >= rule.polygon_min_z &&
+                              (!rule.packed_polygons_only || ((p.pcw >> 4) & 3u) == 0u));
     };
     auto rect = [&](const dream::render::Polygon& p, float& x0, float& x1, float& y0, float& y1) {
         x0 = y0 = 1e30f;

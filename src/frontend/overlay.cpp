@@ -29,6 +29,7 @@
 #include "dream/render/vk/present.h"
 #include "dream/runtime/host_ext.h"
 #include "dreamcomp/frontend.h"
+#include "dreamcomp/port.h"
 #include "dreamcomp/settings.h"
 #include "frontend_common.h"
 #include "hud_editor.h"
@@ -127,6 +128,7 @@ struct Overlay::Impl {
     bool icon_set = false;  // the port's icon put on the game window (first event naming it)
     std::atomic<bool> hud_mode{false};  // the HUD editor (F2/F3) rather than the menu
     std::atomic<bool> hud_list{false};  // opened with F3: the list of elements with dropdowns
+    std::atomic<bool> zoom_cycle_pending{false};  // V / R3 pressed while overlay closed
 
     // ---- game thread only ------------------------------------------------------------------------
     Image shown;
@@ -625,6 +627,17 @@ struct Overlay::Impl {
             return true;
         }
         if (!open.load()) {
+            if (ctx.port && ctx.port->camera_zoom) {
+                const bool k_v = ev.type == SDL_EVENT_KEY_DOWN && ev.key.key == SDLK_V &&
+                                 !ev.key.repeat &&
+                                 (ev.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT)) == 0;
+                const bool b_r3 = ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+                                  ev.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK;
+                if (k_v || b_r3) {
+                    zoom_cycle_pending.store(true, std::memory_order_relaxed);
+                    return true;
+                }
+            }
             const bool f1 = ev.type == SDL_EVENT_KEY_DOWN && ev.key.key == SDLK_F1 && !ev.key.repeat;
             const bool esc = ev.type == SDL_EVENT_KEY_DOWN && ev.key.key == SDLK_ESCAPE &&
                              !ev.key.repeat;
@@ -727,6 +740,21 @@ struct Overlay::Impl {
 
     void on_vblank(std::uint64_t frame) {
         run_guest_actions();
+        if (zoom_cycle_pending.exchange(false, std::memory_order_relaxed) && ctx.settings) {
+            static constexpr const char* kZooms[] = {"default", "far", "wide", "close"};
+            const std::string cur = ctx.settings->get("camera_zoom", "default");
+            std::size_t idx = 0;
+            for (std::size_t i = 0; i < 4; ++i) {
+                if (cur == kZooms[i]) {
+                    idx = i;
+                    break;
+                }
+            }
+            const char* next = kZooms[(idx + 1u) % 4u];
+            ctx.settings->set("camera_zoom", next);
+            ctx.settings->save();
+            std::printf("dreamcomp: camera zoom -> %s\n", next);
+        }
         {
             std::lock_guard<std::mutex> lock(q);
             vblank_frame = frame;

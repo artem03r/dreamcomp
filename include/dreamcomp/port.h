@@ -32,6 +32,9 @@ struct PortInfo {
     unsigned players = 4;         // player cards in the Controls tab (1..4, Maple ports A-D)
     bool show_mods = true;        // false hides the launcher/panel Mods option when unused
     bool independent_aim = false; // true when the port routes Mouse aim / Right Stick independently
+    bool vertical_camera_option = false;  // true to expose opt-in vertical look toggle (default off)
+    bool camera_zoom = false;     // true when the port supports live Camera zoom presets (V / R3)
+    bool unlock_all_characters = false;  // true when the port supports non-destructive roster unlock
     const char* default_fps = "auto";  // default "fps" setting ("auto", "120", or "60")
 
     // Widescreen. Called every vblank on the guest thread with the target aspect ratio (4/3 means
@@ -63,6 +66,10 @@ struct PortInfo {
         // Keeps 3D-projected world/HUD panels at lower 1/w from being double-squeezed while still
         // correcting screen-space 2D UI boxes drawn as flat polygons at overlay depths.
         float polygon_min_z = 0.0f;
+        // When true (and `polygons` is true), only flat type-4 polygons with packed colour type
+        // (col_type == 0, PCW bits 5:4 == 0) are eligible. Excludes 3D-projected UI frames that
+        // use floating/intensity colour types and are already compressed by njSetAspect.
+        bool packed_polygons_only = false;
         // A depth whose flat pieces together cover more than this share of the 640x480 screen is
         // a backdrop (tiled full-screen art, e.g. Soulcalibur's attract-mode character intros),
         // not HUD; it is left to fill the widened picture (dreamcomp).

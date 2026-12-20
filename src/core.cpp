@@ -283,7 +283,9 @@ public:
             if (eq != std::string::npos &&
                 (key == "texture_pack" || key == "dump_textures" || key == "aspect" ||
                  key == "fullscreen" || key == "scale" || key == "rumble" || key == "mods" || key == "volume" || key == "clip" ||
-                 key == "fps" || key == "frame_timing" || key == "latency" || key == "invert_y"))
+                 key == "fps" || key == "frame_timing" || key == "latency" || key == "invert_y" ||
+                 key == "vertical_camera" || key == "camera_zoom" ||
+                 key == "unlock_all_characters"))
                 g_settings.set(key, kv.substr(eq + 1));
         }
         // The aspect flags decide the render target's shape, which the engine needs before it

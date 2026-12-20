@@ -274,6 +274,27 @@ int main(int argc, char** argv) {
         CHECK(near(left_x(f, 1), 120.0f));
     }
 
+    // packed_polygons_only: flat type-4 kPacked (col_type=0) is corrected while flat type-4
+    // kIntensity (col_type=2, PCW bits 5:4 = 2) is left untouched.
+    {
+        PortInfo::HudRule pr;
+        pr.enabled = true;
+        pr.overlay_z = 0.06f;
+        pr.polygons = true;
+        pr.polygon_min_z = 0.06f;
+        pr.packed_polygons_only = true;
+        dream::render::Frame f;
+        sprite(f, 10, 312, 132, 344, 0.087f, 0, 4);  // col_type=0 (kPacked) 2D scoreboard box
+        sprite(f, 80, 120, 558, 360, 0.185f, 0, 4);  // col_type=2 (kIntensity) 3D frame polygon
+        f.lists[4][1].pcw |= (2u << 4);
+        hud::Overrides none;
+        hud::Stats st;
+        hud::correct(f, pr, aspect, false, true, none, nullptr, st);
+        CHECK(st.corrected == 1);
+        CHECK(near(left_x(f, 0), 320 + (10 - 320) * k));
+        CHECK(near(left_x(f, 1), 80.0f));
+    }
+
     if (g_fail)
         std::fprintf(stderr, "%d check(s) failed\n", g_fail);
     else
