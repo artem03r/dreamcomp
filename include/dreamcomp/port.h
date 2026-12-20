@@ -31,6 +31,9 @@ struct PortInfo {
     const char* title = nullptr;  // shown in the window title and menus
     unsigned players = 4;         // player cards in the Controls tab (1..4, Maple ports A-D)
     bool show_mods = true;        // false hides the launcher/panel Mods option when unused
+    bool has_rumble = true;       // false omits VibrationPack on Slot 1 and hides Rumble slider
+    bool has_microphone = false;  // true attaches Microphone (SIP) on Port A Slot 1 + UI controls
+    bool has_rtc_controls = false; // true shows live Dreamcast clock / time-advance controls
     bool independent_aim = false; // true when the port routes Mouse aim / Right Stick independently
     bool vertical_camera_option = false;  // true to expose opt-in vertical look toggle (default off)
     bool camera_zoom = false;     // true when the port supports live Camera zoom presets (V / R3)

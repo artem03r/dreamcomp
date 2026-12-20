@@ -124,6 +124,24 @@ struct HostControls {
     // mouse / right stick aims independently.
     std::function<void(bool)> set_mouse_to_stick;
     std::function<AimInput()> consume_aim;
+    // Live AICA RTC sync & persistent time-advance controls (dreamcomp).
+    std::function<std::uint32_t()> rtc_seconds;              // current Dreamcast epoch seconds
+    std::function<std::int64_t()> rtc_offset;                // persistent offset from host clock
+    std::function<bool()> rtc_is_seeded;                     // true when --rtc-seed locked the clock
+    std::function<void(std::int64_t delta_s)> rtc_advance;   // advance clock and offset by delta_s
+    std::function<bool()> rtc_reset_realtime;                // reset to host clock; true if jumped backward
+    // Live Maple Microphone capture controls (dreamcomp).
+    std::function<bool()> mic_enabled;
+    std::function<bool()> mic_sampling;
+    std::function<bool()> mic_muted;
+    std::function<bool()> mic_ptt_active;
+    std::function<float()> mic_level;                        // 0..1 smoothed RMS level for UI meter
+    std::function<std::string()> mic_device;
+    std::function<void(const std::string&)> set_mic_device;
+    std::function<void(int)> set_mic_gain;                   // 0..200 percent
+    std::function<void(const std::string&)> set_mic_mode;    // "always_on" | "ptt"
+    std::function<void(bool)> set_mic_muted;
+    std::function<void(const std::string&)> set_mic_ptt_key; // SDL scancode name, e.g. "V"
 };
 
 inline HostControls& host_controls() {

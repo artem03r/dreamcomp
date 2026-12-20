@@ -49,6 +49,7 @@
 #endif
 #include "dream/translator/config/game_config.h"
 #ifdef DREAM_WITH_AUDIO
+#include "dream/audio/mic_capture.h"
 #include "dream/audio/sink.h"
 #endif
 #ifdef DREAM_WITH_RENDERER
@@ -66,7 +67,146 @@
 #include "dream/render/vk/window.h"
 #endif
 
+#ifdef DREAM_WITH_AUDIO
+#include <SDL3/SDL.h>
+#endif
+
 namespace {
+
+// Deterministic WAV reader for --mic-wav (8/16-bit mono/stereo PCM -> mono S16 resampled).
+struct WavMicSource {
+    std::vector<std::int16_t> base_samples;
+    unsigned base_rate = 11025;
+    std::vector<std::int16_t> resampled;
+    unsigned rate = 11025;
+    std::size_t cursor = 0;
+    bool loop = false;
+    bool loaded = false;
+    std::uint64_t last_cycle = 0;
+    double frac_samples = 0.0;
+
+    static std::uint16_t rd16(const std::uint8_t* p) noexcept {
+        return static_cast<std::uint16_t>(p[0] | (p[1] << 8));
+    }
+    static std::uint32_t rd32(const std::uint8_t* p) noexcept {
+        return static_cast<std::uint32_t>(p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24));
+    }
+
+    bool load(const std::string& path, unsigned target_rate, bool do_loop) {
+        std::ifstream in(path, std::ios::binary);
+        if (!in)
+            return false;
+        std::vector<std::uint8_t> data((std::istreambuf_iterator<char>(in)),
+                                       std::istreambuf_iterator<char>());
+        if (data.size() < 44 || std::memcmp(data.data(), "RIFF", 4) != 0 ||
+            std::memcmp(data.data() + 8, "WAVE", 4) != 0)
+            return false;
+        std::uint16_t fmt = 0, ch = 0, bits = 0;
+        std::uint32_t sr = 0;
+        const std::uint8_t* pcm_ptr = nullptr;
+        std::size_t pcm_bytes = 0;
+        std::size_t pos = 12;
+        while (pos + 8 <= data.size()) {
+            const std::uint32_t csz = rd32(data.data() + pos + 4);
+            const std::size_t body = pos + 8;
+            if (body + csz > data.size())
+                break;
+            if (std::memcmp(data.data() + pos, "fmt ", 4) == 0 && csz >= 16) {
+                fmt = rd16(data.data() + body);
+                ch = rd16(data.data() + body + 2);
+                sr = rd32(data.data() + body + 4);
+                bits = rd16(data.data() + body + 14);
+            } else if (std::memcmp(data.data() + pos, "data", 4) == 0) {
+                pcm_ptr = data.data() + body;
+                pcm_bytes = csz;
+            }
+            pos = body + ((csz + 1u) & ~std::size_t{1});
+        }
+        if (fmt != 1 || (ch != 1 && ch != 2) || (bits != 8 && bits != 16) || sr == 0 || !pcm_ptr)
+            return false;
+        const std::size_t frame_bytes = static_cast<std::size_t>(ch) * (bits / 8);
+        const std::size_t nframes = pcm_bytes / frame_bytes;
+        base_samples.resize(nframes);
+        for (std::size_t i = 0; i < nframes; ++i) {
+            std::int32_t acc = 0;
+            for (unsigned c = 0; c < ch; ++c) {
+                const std::uint8_t* sp = pcm_ptr + i * frame_bytes + c * (bits / 8);
+                if (bits == 8)
+                    acc += (static_cast<std::int32_t>(sp[0]) - 128) * 256;
+                else
+                    acc += static_cast<std::int16_t>(rd16(sp));
+            }
+            base_samples[i] = static_cast<std::int16_t>(acc / static_cast<std::int32_t>(ch));
+        }
+        base_rate = sr;
+        loop = do_loop;
+        loaded = true;
+        resample(target_rate);
+        return true;
+    }
+
+    void resample(unsigned target_rate) {
+        if (!loaded || target_rate == 0)
+            return;
+        if (target_rate == rate && !resampled.empty())
+            return;
+        rate = target_rate;
+        if (base_samples.empty() || base_rate == target_rate) {
+            resampled = base_samples;
+            cursor = 0;
+            return;
+        }
+        const double ratio = static_cast<double>(base_rate) / static_cast<double>(target_rate);
+        const std::size_t out_n =
+            static_cast<std::size_t>(static_cast<double>(base_samples.size()) / ratio);
+        resampled.resize(out_n);
+        for (std::size_t i = 0; i < out_n; ++i) {
+            const double src = static_cast<double>(i) * ratio;
+            const std::size_t idx = static_cast<std::size_t>(src);
+            const double frac = src - static_cast<double>(idx);
+            const float a = static_cast<float>(base_samples[std::min(idx, base_samples.size() - 1)]);
+            const float b =
+                static_cast<float>(base_samples[std::min(idx + 1, base_samples.size() - 1)]);
+            resampled[i] = static_cast<std::int16_t>(std::lround(a + (b - a) * frac));
+        }
+        cursor = 0;
+    }
+
+    void feed(std::uint64_t cycles, dream::maple::Microphone& mic, float gain_scale) {
+        if (!loaded || !mic.sampling_enabled()) {
+            last_cycle = cycles;
+            frac_samples = 0.0;
+            return;
+        }
+        if (mic.sample_rate_hz() != rate)
+            resample(mic.sample_rate_hz());
+        if (last_cycle == 0 || cycles <= last_cycle) {
+            last_cycle = cycles;
+            return;
+        }
+        const std::uint64_t dc = cycles - last_cycle;
+        last_cycle = cycles;
+        frac_samples += static_cast<double>(dc) * static_cast<double>(rate) / 200e6;
+        const std::size_t emit = std::min<std::size_t>(static_cast<std::size_t>(frac_samples),
+                                                       dream::maple::Microphone::kMaxSamplesPerFrame);
+        if (emit == 0)
+            return;
+        frac_samples -= static_cast<double>(emit);
+        std::vector<std::int16_t> buf(emit, 0);
+        for (std::size_t i = 0; i < emit; ++i) {
+            if (cursor >= resampled.size()) {
+                if (loop && !resampled.empty())
+                    cursor = 0;
+                else
+                    break;
+            }
+            const float s =
+                std::clamp(static_cast<float>(resampled[cursor++]) * gain_scale, -32768.0f, 32767.0f);
+            buf[i] = static_cast<std::int16_t>(std::lround(s));
+        }
+        mic.push_samples(buf.data(), buf.size());
+    }
+};
 
 struct StopRun {
     const char* why;
@@ -408,6 +548,11 @@ struct Live {
             error = overlay_presenter.error();
             return false;
         }
+        mic_presenter.overlay_layer = true;  // dreamcomp: tiny corner microphone indicator badge
+        if (!mic_presenter.create(window.context(), window.render_pass())) {
+            error = mic_presenter.error();
+            return false;
+        }
         // dreamcomp: pipelines from earlier runs, created now rather than mid-game.
         // DREAM_NO_PIPELINE_CACHE=1 starts cold, for measuring.
         if (!std::getenv("DREAM_NO_PIPELINE_CACHE")) {
@@ -723,6 +868,21 @@ struct Live {
             overlay_presenter.upload(cmd, overlay_px, overlay_w, overlay_h);
             overlay_dirty = false;
         }
+        // Subtle corner HUD mic indicator (zero CPU readback of game frame, ~12 KB upload only on
+        // discrete state/bar changes). Hidden while the full menu overlay or binding screen is up.
+        const bool draw_mic_badge = mic_badge_enabled && !overlay_up && !menu.is_open();
+        if (draw_mic_badge) {
+            const int bar = mic_badge_muted ? 0
+                                            : std::clamp(static_cast<int>(mic_badge_level * 5.0f + 0.5f),
+                                                         0, 5);
+            const int mode_id = mic_badge_muted ? 0 : (!mic_badge_active ? 1 : (mic_badge_ptt ? 2 : 3));
+            const int key = (mode_id << 4) | bar;
+            if (key != mic_badge_key) {
+                mic_badge_key = key;
+                render_mic_badge(mode_id, bar);
+                mic_presenter.upload(cmd, mic_badge_px.data(), kMicBadgeW, kMicBadgeH);
+            }
+        }
         VkClearValue clears[2]{};
         clears[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
         clears[1].depthStencil = {0.0f, 0};
@@ -750,6 +910,20 @@ struct Live {
             presenter.draw(cmd, window.extent());
         if (overlay_px)
             overlay_presenter.draw(cmd, window.extent());
+        if (draw_mic_badge && mic_badge_key != -1) {
+            const std::uint32_t ext_w = window.extent().width;
+            const std::uint32_t ext_h = window.extent().height;
+            const std::uint32_t bw = std::min(kMicBadgeW, ext_w);
+            const std::uint32_t bh = std::min(kMicBadgeH, ext_h);
+            const std::int32_t bx = ext_w > bw + 14 ? static_cast<std::int32_t>(ext_w - bw - 14) : 0;
+            const std::int32_t by = 14;
+            const VkViewport mvp{static_cast<float>(bx), static_cast<float>(by),
+                                 static_cast<float>(bw), static_cast<float>(bh), 0.0f, 1.0f};
+            const VkRect2D msc{{bx, by}, {bw, bh}};
+            vkCmdSetViewport(cmd, 0, 1, &mvp);
+            vkCmdSetScissor(cmd, 0, 1, &msc);
+            mic_presenter.draw(cmd, {bw, bh});
+        }
         vkCmdEndRenderPass(cmd);
         if (!window.end_frame(image))
             window.recreate_swapchain();
@@ -1121,6 +1295,72 @@ struct Live {
     std::chrono::steady_clock::time_point last_present{};
     dream::render::vk::Presenter presenter;
     dream::render::vk::Presenter overlay_presenter;  // dreamcomp: the in-game menu layer
+    dream::render::vk::Presenter mic_presenter;      // dreamcomp: corner mic indicator pill
+    static constexpr std::uint32_t kMicBadgeW = 92, kMicBadgeH = 26;
+    bool mic_badge_enabled = false;
+    bool mic_badge_muted = false;
+    bool mic_badge_active = false;
+    bool mic_badge_ptt = false;
+    float mic_badge_level = 0.0f;
+    int mic_badge_key = -1;
+    std::vector<std::uint32_t> mic_badge_px;
+    // Builds a crisp premultiplied-RGBA corner pill (dot + 5-segment meter bar).
+    void render_mic_badge(int mode_id, int bar) {
+        mic_badge_px.assign(static_cast<std::size_t>(kMicBadgeW) * kMicBadgeH, 0u);
+        auto pm = [](std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a) -> std::uint32_t {
+            const std::uint32_t pr = (static_cast<std::uint32_t>(r) * a) / 255u;
+            const std::uint32_t pg = (static_cast<std::uint32_t>(g) * a) / 255u;
+            const std::uint32_t pb = (static_cast<std::uint32_t>(b) * a) / 255u;
+            return pr | (pg << 8) | (pb << 16) | (static_cast<std::uint32_t>(a) << 24);
+        };
+        const std::uint32_t bg = pm(8, 22, 30, 200);
+        const std::uint32_t border = mode_id == 0   ? pm(224, 88, 88, 190)
+                                     : mode_id == 3 ? pm(45, 226, 197, 210)
+                                     : mode_id == 2 ? pm(232, 164, 74, 210)
+                                                    : pm(110, 145, 160, 150);
+        const std::uint32_t dot = mode_id == 0   ? pm(224, 88, 88, 255)
+                                  : mode_id == 3 ? pm(45, 226, 197, 255)
+                                  : mode_id == 2 ? pm(244, 193, 120, 255)
+                                                 : pm(130, 150, 160, 220);
+        const std::uint32_t bar_off = pm(32, 54, 66, 200);
+        const std::uint32_t rad = kMicBadgeH / 2;
+        for (std::uint32_t y = 0; y < kMicBadgeH; ++y) {
+            for (std::uint32_t x = 0; x < kMicBadgeW; ++x) {
+                const float cx = (x < rad) ? static_cast<float>(rad)
+                                 : (x >= kMicBadgeW - rad) ? static_cast<float>(kMicBadgeW - rad - 1)
+                                                           : static_cast<float>(x);
+                const float cy = static_cast<float>(rad) - 0.5f;
+                const float dx = static_cast<float>(x) - cx;
+                const float dy = static_cast<float>(y) - cy;
+                const float d = std::sqrt(dx * dx + dy * dy);
+                if (d > static_cast<float>(rad))
+                    continue;
+                mic_badge_px[y * kMicBadgeW + x] =
+                    (d >= static_cast<float>(rad) - 1.2f) ? border : bg;
+            }
+        }
+        // Indicator dot on the left.
+        for (std::uint32_t y = 7; y < 19; ++y) {
+            for (std::uint32_t x = 10; x < 22; ++x) {
+                const float dx = static_cast<float>(x) - 15.5f;
+                const float dy = static_cast<float>(y) - 12.5f;
+                if (dx * dx + dy * dy <= 25.0f)
+                    mic_badge_px[y * kMicBadgeW + x] = dot;
+            }
+        }
+        // Five vertical meter bars (height grows left to right).
+        for (int s = 0; s < 5; ++s) {
+            const std::uint32_t bx0 = 32u + static_cast<std::uint32_t>(s) * 10u;
+            const std::uint32_t bh = 6u + static_cast<std::uint32_t>(s) * 2u;
+            const std::uint32_t by1 = kMicBadgeH - 6u;
+            const std::uint32_t by0 = by1 - bh;
+            const bool lit = s < bar;
+            const std::uint32_t col = lit ? (s == 4 ? pm(244, 193, 120, 255) : dot) : bar_off;
+            for (std::uint32_t y = by0; y < by1; ++y)
+                for (std::uint32_t x = bx0; x < bx0 + 6u; ++x)
+                    mic_badge_px[y * kMicBadgeW + x] = col;
+        }
+    }
     std::uint32_t overlay_w = 0, overlay_h = 0;
     bool overlay_dirty = true;
     dream::render::DisplayList decoder;
@@ -1202,7 +1442,8 @@ std::string report_text(dream::System& sys, dream::hle::Bios& bios, const dream:
                         const char* stop, double host_seconds, const std::vector<char>& image,
                         std::uint32_t image_base, const dream::maple::Bus& maple,
                         const dream::maple::Controller* pad_ptr,
-                        const dream::maple::MemoryCard* card_ptr, const dream::aica::Aica& aica,
+                        const dream::maple::MemoryCard* card_ptr,
+                        const dream::maple::Microphone* mic_ptr, const dream::aica::Aica& aica,
                         const dream::holly::G2Dma& g2, const dream::holly::SysBlock& sb,
                         const dream::sh4::Dmac& dmac) {
     std::string s;
@@ -1271,6 +1512,18 @@ std::string report_text(dream::System& sys, dream::hle::Bios& bios, const dream:
                       static_cast<unsigned long long>(card_ptr->block_writes),
                       static_cast<unsigned long long>(card_ptr->media_info_reads),
                       static_cast<unsigned long long>(card_ptr->screen_writes));
+        s += buf;
+    }
+    if (mic_ptr) {
+        std::snprintf(buf, sizeof buf,
+                      "microphone: %llu polls, %llu samples sent, %llu ctrl cmds, %llu resets "
+                      "(sampling %s, %u Hz, %u-bit, gain 0x%02x)\n",
+                      static_cast<unsigned long long>(mic_ptr->polls),
+                      static_cast<unsigned long long>(mic_ptr->samples_sent),
+                      static_cast<unsigned long long>(mic_ptr->ctrl_cmds),
+                      static_cast<unsigned long long>(mic_ptr->reset_cmds),
+                      mic_ptr->sampling_enabled() ? "on" : "off", mic_ptr->sample_rate_hz(),
+                      mic_ptr->bits_per_sample(), mic_ptr->gain_reg());
         s += buf;
     }
     {
@@ -1598,6 +1851,15 @@ void usage(const char* argv0, std::FILE* out) {
         "  --mod DIR              serve DIR's files in place of the disc's (repeatable; the first\n"
         "                         --mod providing a file wins; dreamcomp docs/MODS.md)\n"
         "  --rumble N             controller rumble strength, 0 (off) to 100 percent (default)\n"
+        "  --no-rumble            do not attach a VibrationPack expansion device\n"
+        "  --mic                  attach a Dreamcast Microphone (SIP) on Port A Slot 1\n"
+        "  --mic-device NAME      host recording device name (default: system default)\n"
+        "  --mic-gain N           microphone input gain, 0 to 200 percent (default 100)\n"
+        "  --mic-mode M           always_on (default) or ptt (push-to-talk)\n"
+        "  --mic-muted            start with microphone muted\n"
+        "  --mic-ptt-key KEY      push-to-talk key name (default: V)\n"
+        "  --mic-wav FILE         feed deterministic PCM WAV audio into the microphone\n"
+        "  --mic-loop             loop --mic-wav after reaching EOF\n"
         "  --volume N             master volume, 0 to 100 percent (default 100)\n"
         "  --soft-clip            round loud peaks off instead of the console's hard clipping\n"
         "  --texture-pack DIR     replace textures with DIR/**/*_<hash>.png (with --window;\n"
@@ -1624,6 +1886,7 @@ void usage(const char* argv0, std::FILE* out) {
         "\n"
         "Reproducing a run:\n"
         "  --rtc-seed N           fix the console clock so two runs do the same thing\n"
+        "  --rtc-offset S         signed seconds offset added to the host clock (ignored with --rtc-seed)\n"
         "  --press B@F[,B@F...]   hold a button for 8 frames from frame F (a b c x y z start\n"
         "                         up down left right), to get past screens that wait for input\n"
         "\n"
@@ -1759,6 +2022,15 @@ int main(int argc, char** argv) {
     // (gdrom/mod_disc.h); the first root providing a file wins.
     std::vector<std::filesystem::path> mod_roots;
     int rumble_percent = 100;  // --rumble N (dreamcomp): pad rumble strength, 0 = off
+    bool no_rumble = false;    // --no-rumble (dreamcomp): do not attach VibrationPack
+    bool enable_mic = false;   // --mic (dreamcomp): attach Microphone on Port A Slot 1
+    std::string mic_device;    // --mic-device NAME
+    int mic_gain_percent = 100;  // --mic-gain N (0..200)
+    std::string mic_mode = "always_on";  // --mic-mode always_on|ptt
+    bool mic_muted = false;              // --mic-muted
+    std::string mic_ptt_key = "V";       // --mic-ptt-key KEY
+    std::string mic_wav;                 // --mic-wav FILE (deterministic headless injector)
+    bool mic_loop = false;               // --mic-loop
     int volume_percent = 100;  // --volume N (dreamcomp): master output level
     bool soft_clip = false;    // --soft-clip (dreamcomp): round loud peaks off instead of clipping
     bool fullscreen = false;              // --fullscreen (dreamcomp); Alt+Enter toggles
@@ -1799,6 +2071,7 @@ int main(int argc, char** argv) {
     // be compared. Any non-zero value will do; the number itself only changes the date a title
     // shows.
     std::uint64_t rtc_seed = 0;
+    std::int64_t rtc_offset_s = 0;  // --rtc-offset S (dreamcomp): signed offset from host clock
     // --write-hash FILE: one line per frame with a rolling hash of every guest memory write. Two
     // runs that agree line for line did the same thing; the first line that differs is the frame
     // the divergence began (docs/differential-harness.md).
@@ -1889,6 +2162,24 @@ int main(int argc, char** argv) {
             mod_roots.emplace_back(argv[++i]);
         else if (!std::strcmp(argv[i], "--rumble") && i + 1 < argc)
             rumble_percent = std::clamp(std::atoi(argv[++i]), 0, 100);
+        else if (!std::strcmp(argv[i], "--no-rumble"))
+            no_rumble = true;
+        else if (!std::strcmp(argv[i], "--mic"))
+            enable_mic = true;
+        else if (!std::strcmp(argv[i], "--mic-device") && i + 1 < argc)
+            mic_device = argv[++i];
+        else if (!std::strcmp(argv[i], "--mic-gain") && i + 1 < argc)
+            mic_gain_percent = std::clamp(std::atoi(argv[++i]), 0, 200);
+        else if (!std::strcmp(argv[i], "--mic-mode") && i + 1 < argc)
+            mic_mode = argv[++i];
+        else if (!std::strcmp(argv[i], "--mic-muted"))
+            mic_muted = true;
+        else if (!std::strcmp(argv[i], "--mic-ptt-key") && i + 1 < argc)
+            mic_ptt_key = argv[++i];
+        else if (!std::strcmp(argv[i], "--mic-wav") && i + 1 < argc)
+            mic_wav = argv[++i];
+        else if (!std::strcmp(argv[i], "--mic-loop"))
+            mic_loop = true;
         else if (!std::strcmp(argv[i], "--volume") && i + 1 < argc)
             volume_percent = std::clamp(std::atoi(argv[++i]), 0, 100);
         else if (!std::strcmp(argv[i], "--soft-clip"))
@@ -1930,6 +2221,8 @@ int main(int argc, char** argv) {
             capture_at = std::strtoull(argv[++i], nullptr, 0);
         else if (!std::strcmp(argv[i], "--rtc-seed") && i + 1 < argc)
             rtc_seed = std::strtoull(argv[++i], nullptr, 0);
+        else if (!std::strcmp(argv[i], "--rtc-offset") && i + 1 < argc)
+            rtc_offset_s = std::strtoll(argv[++i], nullptr, 0);
         else if (!std::strcmp(argv[i], "--write-hash") && i + 1 < argc)
             write_hash = argv[++i];
         else if (!std::strcmp(argv[i], "--write-log") && i + 1 < argc)
@@ -2255,8 +2548,24 @@ int main(int argc, char** argv) {
         maple.attach_expansion(0, 0, std::move(card));
     }
     maple.attach(0, std::move(pad));
-    // dreamcomp: a vibration pack in every attached controller's slot 1, reported to the window
-    // as gamepad rumble for that player. `rumble_fn` stays empty headless.
+    // dreamcomp: optional Microphone (SIP) on Port A Slot 1, and optional VibrationPack (slot 1,
+    // or slot 2 when Microphone occupies slot 1) unless --no-rumble is passed.
+    dream::maple::Microphone* mic_ptr = nullptr;
+    WavMicSource wav_mic;
+    if (enable_mic) {
+        auto mic = std::make_unique<dream::maple::Microphone>();
+        mic_ptr = mic.get();
+        if (!mic_wav.empty()) {
+            if (!wav_mic.load(mic_wav, 11025, mic_loop)) {
+                std::fprintf(stderr, "mic: cannot load WAV %s\n", mic_wav.c_str());
+                return 2;
+            }
+            std::printf("mic: deterministic WAV source %s (%zu samples @ %u Hz%s)\n",
+                        mic_wav.c_str(), wav_mic.base_samples.size(), wav_mic.base_rate,
+                        mic_loop ? ", loop" : "");
+        }
+        maple.attach_expansion(0, 1, std::move(mic));
+    }
     std::function<void(unsigned, float, unsigned)> rumble_fn;
     auto make_pack = [&rumble_fn](unsigned port) {
         auto pack = std::make_unique<dream::maple::VibrationPack>();
@@ -2266,9 +2575,10 @@ int main(int argc, char** argv) {
         };
         return pack;
     };
-    maple.attach_expansion(0, 1, make_pack(0));
-    // Players 2-4: a controller (and pack) on ports B-D exists only while a pad drives that
-    // player, so a game sees the second controller appear when it is plugged in.
+    if (!no_rumble)
+        maple.attach_expansion(0, enable_mic ? 2u : 1u, make_pack(0));
+    // Players 2-4: a controller (and pack, unless --no-rumble) on ports B-D exists only while a
+    // pad drives that player, so a game sees the second controller appear when it is plugged in.
     std::array<dream::maple::Controller*, dream::maple::Bus::kPorts> port_pads{pad_ptr};
     auto sync_ports = [&](unsigned players) {
         for (unsigned port = 1; port < dream::maple::Bus::kPorts; ++port) {
@@ -2279,11 +2589,13 @@ int main(int argc, char** argv) {
                 auto c = std::make_unique<dream::maple::Controller>();
                 port_pads[port] = c.get();
                 maple.attach(port, std::move(c));
-                maple.attach_expansion(port, 1, make_pack(port));
+                if (!no_rumble)
+                    maple.attach_expansion(port, 1, make_pack(port));
             } else {
                 port_pads[port] = nullptr;
                 maple.attach(port, nullptr);
-                maple.attach_expansion(port, 1, nullptr);
+                if (!no_rumble)
+                    maple.attach_expansion(port, 1, nullptr);
             }
             std::printf("maple: controller %s on port %c\n", want ? "connected" : "removed",
                         static_cast<char>('A' + port));
@@ -2687,12 +2999,21 @@ int main(int argc, char** argv) {
             pcm.push_back(r);
         }
     };
-    // The console's clock. Seeded from the host clock so a title shows the right date, but that
-    // makes two runs of the same build diverge, and a run that cannot be repeated cannot be
-    // compared against another. --rtc-seed fixes it.
-    dream::aica::Rtc aica_rtc((rtc_seed ? static_cast<std::uint32_t>(rtc_seed)
-                                        : static_cast<std::uint32_t>(std::time(nullptr))) +
-                              dream::aica::Rtc::kUnixEpochOffset);
+    // The console's clock. Seeded from the host clock + --rtc-offset so a title shows the right
+    // date (and titles like Seaman can advance time persistently). --rtc-seed fixes it instead so
+    // two runs of the same build remain deterministic and comparable.
+    const std::uint32_t initial_dc_rtc =
+        rtc_seed ? (static_cast<std::uint32_t>(rtc_seed) + dream::aica::Rtc::kUnixEpochOffset)
+                 : static_cast<std::uint32_t>(static_cast<std::int64_t>(std::time(nullptr)) +
+                                              rtc_offset_s +
+                                              static_cast<std::int64_t>(dream::aica::Rtc::kUnixEpochOffset));
+    dream::aica::Rtc aica_rtc(initial_dc_rtc);
+    if (rtc_seed)
+        std::printf("rtc: seed=%llu -> dc=%u\n", static_cast<unsigned long long>(rtc_seed),
+                    initial_dc_rtc);
+    else
+        std::printf("rtc: host%+lld s -> dc=%u\n", static_cast<long long>(rtc_offset_s),
+                    initial_dc_rtc);
     sys.memory.map_mmio(dream::aica::Rtc::kBase, dream::aica::Rtc::kEnd, &aica_rtc);
     int rtc_tick = -1;
     rtc_tick = sys.sched.add("rtc", [&](std::uint64_t, std::uint64_t) {
@@ -2700,6 +3021,155 @@ int main(int argc, char** argv) {
         sys.sched.request(rtc_tick, 200'000'000ull);
     });
     sys.sched.request(rtc_tick, 200'000'000ull);
+    // Live microphone capture bridge & WAV injector hooks (dreamcomp).
+#ifdef DREAM_WITH_AUDIO
+    dream::audio::MicCapture mic_capture;
+    std::vector<std::int16_t> mic_drain_buf;
+    std::atomic<bool> mic_ptt_held{false};
+    std::atomic<float> mic_wav_rms{0.0f};
+    auto mic_ptt_active = [&]() -> bool {
+        if (mic_mode != "ptt")
+            return true;
+        if (!window_mode)
+            return false;
+        int nkeys = 0;
+        const bool* state = SDL_GetKeyboardState(&nkeys);
+        if (!state || mic_ptt_key.empty())
+            return false;
+        const SDL_Scancode sc = SDL_GetScancodeFromName(mic_ptt_key.c_str());
+        const bool held = sc != SDL_SCANCODE_UNKNOWN && static_cast<int>(sc) < nkeys && state[sc];
+        mic_ptt_held.store(held, std::memory_order_relaxed);
+        return held;
+    };
+    auto reopen_mic = [&](unsigned rate_hz) {
+        if (!mic_ptr || !window_mode || !mic_wav.empty())
+            return;
+        if (mic_capture.open(mic_device, rate_hz))
+            std::printf("mic: capturing from '%s' @ %u Hz mono S16\n",
+                        mic_device.empty() ? "default" : mic_device.c_str(), rate_hz);
+        else
+            std::fprintf(stderr, "mic: %s\n", mic_capture.error().c_str());
+    };
+    auto pump_mic = [&]() {
+        if (!mic_ptr)
+            return;
+        const float gain = static_cast<float>(std::clamp(mic_gain_percent, 0, 200)) / 100.0f;
+        const bool gate = !mic_muted && mic_ptt_active();
+        if (wav_mic.loaded) {
+            if (gate)
+                wav_mic.feed(sys.ctx.cycles, *mic_ptr, gain);
+            else
+                wav_mic.last_cycle = sys.ctx.cycles;
+            return;
+        }
+        if (!mic_capture.is_open())
+            return;
+        const std::size_t got =
+            mic_capture.drain(mic_drain_buf, dream::maple::Microphone::kMaxSamplesPerFrame * 2,
+                              gate, gain);
+        if (got > 0 && mic_ptr->sampling_enabled())
+            mic_ptr->push_samples(mic_drain_buf.data(), got);
+    };
+    if (mic_ptr) {
+        if (window_mode && mic_wav.empty())
+            reopen_mic(mic_ptr->sample_rate_hz());
+        mic_ptr->on_poll = pump_mic;
+        mic_ptr->on_config_change = [&](bool enabled, unsigned rate_hz, unsigned, std::uint8_t) {
+            if (wav_mic.loaded) {
+                wav_mic.resample(rate_hz);
+                return;
+            }
+            if (window_mode && enabled && mic_capture.rate_hz() != rate_hz)
+                reopen_mic(rate_hz);
+        };
+    }
+    if (mic_ptr && window_mode) {
+        auto prev_vb_mic = std::move(sys.spg.on_vblank_out);
+        sys.spg.on_vblank_out = [&, prev_vb_mic]() mutable {
+            if (prev_vb_mic)
+                prev_vb_mic();
+            pump_mic();
+#ifdef DREAM_WITH_RENDERER
+            if (live) {
+                live->mic_badge_enabled = true;
+                live->mic_badge_muted = mic_muted;
+                live->mic_badge_active = mic_ptr->sampling_enabled();
+                live->mic_badge_ptt = (mic_mode == "ptt");
+                live->mic_badge_level = wav_mic.loaded
+                                            ? mic_wav_rms.load(std::memory_order_relaxed)
+                                            : mic_capture.rms_level();
+            }
+#endif
+        };
+    }
+#else
+    if (mic_ptr && wav_mic.loaded) {
+        mic_ptr->on_poll = [&]() {
+            const float gain = static_cast<float>(std::clamp(mic_gain_percent, 0, 200)) / 100.0f;
+            if (!mic_muted)
+                wav_mic.feed(sys.ctx.cycles, *mic_ptr, gain);
+        };
+    }
+#endif
+    std::atomic<std::int64_t> rtc_offset_atomic{rtc_offset_s};
+    // Populate RTC & Microphone HostControls now that aica_rtc and mic_ptr are live.
+    {
+        auto& hc = dream::host::host_controls();
+        hc.rtc_seconds = [&aica_rtc] { return aica_rtc.seconds(); };
+        hc.rtc_offset = [&rtc_offset_atomic] { return rtc_offset_atomic.load(std::memory_order_relaxed); };
+        hc.rtc_is_seeded = [rtc_seed] { return rtc_seed != 0; };
+        hc.rtc_advance = [&aica_rtc, &rtc_offset_atomic, rtc_seed](std::int64_t delta_s) {
+            if (rtc_seed != 0)
+                return;
+            rtc_offset_atomic.fetch_add(delta_s, std::memory_order_relaxed);
+            const std::int64_t next = static_cast<std::int64_t>(aica_rtc.seconds()) + delta_s;
+            aica_rtc.set_seconds(static_cast<std::uint32_t>(std::max<std::int64_t>(0, next)));
+        };
+        hc.rtc_reset_realtime = [&aica_rtc, &rtc_offset_atomic, rtc_seed]() -> bool {
+            if (rtc_seed != 0)
+                return false;
+            const std::int64_t old_s = static_cast<std::int64_t>(aica_rtc.seconds());
+            const std::int64_t now_dc =
+                static_cast<std::int64_t>(std::time(nullptr)) +
+                static_cast<std::int64_t>(dream::aica::Rtc::kUnixEpochOffset);
+            rtc_offset_atomic.store(0, std::memory_order_relaxed);
+            aica_rtc.set_seconds(static_cast<std::uint32_t>(now_dc));
+            return now_dc < old_s;
+        };
+        hc.mic_enabled = [mic_ptr] { return mic_ptr != nullptr; };
+        hc.mic_sampling = [mic_ptr] { return mic_ptr && mic_ptr->sampling_enabled(); };
+        hc.mic_muted = [&mic_muted] { return mic_muted; };
+        hc.set_mic_gain = [&mic_gain_percent](int pct) {
+            mic_gain_percent = std::clamp(pct, 0, 200);
+        };
+        hc.set_mic_mode = [&mic_mode](const std::string& m) {
+            mic_mode = (m == "ptt") ? "ptt" : "always_on";
+        };
+        hc.set_mic_muted = [&mic_muted](bool m) { mic_muted = m; };
+        hc.set_mic_ptt_key = [&mic_ptt_key](const std::string& k) {
+            if (!k.empty())
+                mic_ptt_key = k;
+        };
+        hc.mic_device = [&mic_device] { return mic_device; };
+#ifdef DREAM_WITH_AUDIO
+        hc.mic_ptt_active = [&mic_ptt_held] { return mic_ptt_held.load(std::memory_order_relaxed); };
+        hc.mic_level = [&mic_capture, &wav_mic, &mic_wav_rms] {
+            return wav_mic.loaded ? mic_wav_rms.load(std::memory_order_relaxed)
+                                  : mic_capture.rms_level();
+        };
+        hc.set_mic_device = [&mic_device, &reopen_mic, mic_ptr](const std::string& dev) {
+            if (dev != mic_device) {
+                mic_device = dev;
+                if (mic_ptr)
+                    reopen_mic(mic_ptr->sample_rate_hz());
+            }
+        };
+#else
+        hc.mic_ptt_active = [] { return false; };
+        hc.mic_level = [] { return 0.0f; };
+        hc.set_mic_device = [&mic_device](const std::string& dev) { mic_device = dev; };
+#endif
+    }
     // Frame and time limits, checked once per scanline.
     int tick = -1;
     const std::uint64_t period = sys.spg.line_cycles();
@@ -3175,7 +3645,7 @@ int main(int argc, char** argv) {
         }
     }
     const std::string text = report_text(sys, bios, pvr, stop, host_s, bytes, cfg.link_address,
-                                         maple, pad_ptr, card_ptr, aica, g2, sysblock, dmac);
+                                         maple, pad_ptr, card_ptr, mic_ptr, aica, g2, sysblock, dmac);
     std::fputs(text.c_str(), stdout);
     {
         const std::string rel = suggest_relocations(sys, bytes, cfg.link_address, cfg.load_address,

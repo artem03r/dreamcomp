@@ -8,6 +8,7 @@ add_executable(dream_runtime_tests
   test_mod_disc.cpp
   test_bios.cpp
   test_maple.cpp
+  test_maple_mic.cpp
   test_memcard.cpp
   test_pvr.cpp
   test_arm7.cpp

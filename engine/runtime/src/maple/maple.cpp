@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -358,6 +360,212 @@ Reply VibrationPack::handle(std::uint8_t command, const std::uint32_t* args, std
     }
 }
 
+// ---- Microphone (dreamcomp) ----------------------------------------------------------------
+
+void Microphone::push_samples(const std::int16_t* samples, std::size_t count) {
+    if (!samples || count == 0)
+        return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (count >= kRingCapacity) {
+        ring_.assign(samples + (count - kRingCapacity), samples + count);
+        return;
+    }
+    const std::size_t total = ring_.size() + count;
+    if (total > kRingCapacity) {
+        const std::size_t drop = total - kRingCapacity;
+        ring_.erase(ring_.begin(), ring_.begin() + static_cast<std::ptrdiff_t>(drop));
+    }
+    ring_.insert(ring_.end(), samples, samples + count);
+}
+
+void Microphone::clear_buffer() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ring_.clear();
+}
+
+std::size_t Microphone::buffered_samples() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return ring_.size();
+}
+
+Reply Microphone::handle(std::uint8_t command, const std::uint32_t* args, std::size_t nwords,
+                         Payload& out) {
+    switch (command) {
+        case kDeviceRequest:
+        case kAllStatusReq: {
+            out.u32(kMicrophone);
+            out.u32(0x00000000u);  // function data (unvalidated by syWssip Ver 1.04)
+            out.u32(0);
+            out.u32(0);
+            out.u8(0xFF);  // area code: all regions
+            out.u8(0);     // connector direction
+            out.str("MicDevice for Dreameye", 30);
+            out.str("Produced By or Under License From SEGA ENTERPRISES,LTD.", 60);
+            out.u16(0x0190);  // standby current (40 mA)
+            out.u16(0x0320);  // maximum current (80 mA)
+            if (command == kAllStatusReq) {
+                const char* extra =
+                    "Version 1.000,1999/06/28,315-6211-AM   ,Sound Input Peripheral         ";
+                for (const char* p = extra; *p; ++p) out.u8(static_cast<std::uint8_t>(*p));
+                while (out.bytes().size() % 4) out.u8(0);
+                return kDeviceStatusAll;
+            }
+            return kDeviceStatus;
+        }
+        case kDeviceReset:
+        case kDeviceKill: {
+            ++reset_cmds;
+            sampling_enabled_ = false;
+            clear_buffer();
+            if (on_config_change)
+                on_config_change(sampling_enabled_, sample_rate_hz_, bits_per_sample_, gain_reg_);
+            return kDeviceReply;
+        }
+        case kMicControl: {
+            if (nwords < 2)
+                return kFileError;
+            if (args[0] != kMicrophone)
+                return kUnknownFunction;
+            // Bus::start_dma() swaps every 32-bit word when SB_MMSEL == 0, turning syWssip's
+            // {buf0, buf1, buf2, buf3} LE word into (buf0 << 24) | (buf1 << 16) | (buf2 << 8) | buf3.
+            const std::uint8_t subcmd = word_swapped_
+                                            ? static_cast<std::uint8_t>((args[1] >> 24) & 0xFFu)
+                                            : static_cast<std::uint8_t>(args[1] & 0xFFu);
+            const std::uint8_t param = word_swapped_
+                                           ? static_cast<std::uint8_t>((args[1] >> 16) & 0xFFu)
+                                           : static_cast<std::uint8_t>((args[1] >> 8) & 0xFFu);
+            if (!logged_ctrl_ && std::getenv("DREAM_MIC_TRACE")) {
+                std::fprintf(stderr, "maple mic: cmd=0x0F args[1]=0x%08x sub=0x%02x param=0x%02x swap=%d\n",
+                             args[1], subcmd, param, word_swapped_ ? 1 : 0);
+            }
+            switch (subcmd) {
+                case 0x01: {  // GetSamplingData
+                    ++polls;
+                    gain_reg_ = static_cast<std::uint8_t>(param & 0x1Fu);
+                    if (on_poll)
+                        on_poll();
+                    std::vector<std::int16_t> chunk;
+                    {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        const std::size_t avail = std::min(ring_.size(), kMaxSamplesPerFrame);
+                        if (avail > 0) {
+                            chunk.assign(ring_.begin(),
+                                         ring_.begin() + static_cast<std::ptrdiff_t>(avail));
+                            ring_.erase(ring_.begin(),
+                                        ring_.begin() + static_cast<std::ptrdiff_t>(avail));
+                        }
+                    }
+                    //syWssip expects sample count in reply byte +11 (word 2 after bswap32)
+                    //and straight-memcpy'able LE PCM starting at reply byte +12.
+                    const std::uint8_t count = static_cast<std::uint8_t>(chunk.size());
+                    out.u32(kMicrophone);
+                    if (word_swapped_) {
+                        out.u8(count);
+                        out.u8(0);
+                        out.u8(0);
+                        out.u8(0);
+                    } else {
+                        out.u8(0);
+                        out.u8(0);
+                        out.u8(0);
+                        out.u8(count);
+                    }
+                    if (bits_per_sample_ == 16) {
+                        // Pad to even sample count (4-byte word boundary).
+                        const std::size_t padded = (chunk.size() + 1u) & ~std::size_t{1};
+                        chunk.resize(padded, 0);
+                        for (std::size_t i = 0; i < padded; i += 2) {
+                            const std::uint16_t s0 = static_cast<std::uint16_t>(chunk[i]);
+                            const std::uint16_t s1 = static_cast<std::uint16_t>(chunk[i + 1]);
+                            if (word_swapped_) {
+                                out.u8(static_cast<std::uint8_t>(s1 >> 8));
+                                out.u8(static_cast<std::uint8_t>(s1 & 0xFFu));
+                                out.u8(static_cast<std::uint8_t>(s0 >> 8));
+                                out.u8(static_cast<std::uint8_t>(s0 & 0xFFu));
+                            } else {
+                                out.u16(s0);
+                                out.u16(s1);
+                            }
+                        }
+                    } else {
+                        // 8-bit unsigned PCM (centered at 0x80).
+                        std::vector<std::uint8_t> u8s;
+                        u8s.reserve((chunk.size() + 3u) & ~std::size_t{3});
+                        for (std::int16_t s : chunk)
+                            u8s.push_back(static_cast<std::uint8_t>((s >> 8) + 128));
+                        while (u8s.size() % 4u != 0) u8s.push_back(0x80);
+                        for (std::size_t i = 0; i < u8s.size(); i += 4) {
+                            if (word_swapped_) {
+                                out.u8(u8s[i + 3]);
+                                out.u8(u8s[i + 2]);
+                                out.u8(u8s[i + 1]);
+                                out.u8(u8s[i + 0]);
+                            } else {
+                                out.u8(u8s[i + 0]);
+                                out.u8(u8s[i + 1]);
+                                out.u8(u8s[i + 2]);
+                                out.u8(u8s[i + 3]);
+                            }
+                        }
+                    }
+                    samples_sent += count;
+                    return kDataTransfer;
+                }
+                case 0x02: {  // BasicControl
+                    ++ctrl_cmds;
+                    const bool enable = (param & 0x80u) != 0;
+                    // Per syWssip Ver 1.04 (fn_0c202302):
+                    //   bit 7 (0x80): 1 when dev+40 == 1 (start sampling)
+                    //   bit 2 (0x04): 1 when dev+4 == 1 (8 kHz; 0 = 11.025 kHz)
+                    //   bit 0 (0x01): 1 when dev+8 == 1 (8-bit PCM; 0 = 16-bit signed linear PCM)
+                    const unsigned rate = (param & 0x04u) ? 8000u : 11025u;
+                    const unsigned bits = (param & 0x01u) ? 8u : 16u;
+                    const bool changed = (enable != sampling_enabled_) ||
+                                         (rate != sample_rate_hz_) ||
+                                         (bits != bits_per_sample_);
+                    sampling_enabled_ = enable;
+                    sample_rate_hz_ = rate;
+                    bits_per_sample_ = bits;
+                    if (!logged_ctrl_) {
+                        logged_ctrl_ = true;
+                        std::fprintf(stderr,
+                                     "maple mic: BasicControl param=0x%02x enable=%d rate=%u bits=%u\n",
+                                     param, enable ? 1 : 0, rate, bits);
+                    }
+                    if (!enable)
+                        clear_buffer();
+                    if (changed && on_config_change)
+                        on_config_change(sampling_enabled_, sample_rate_hz_, bits_per_sample_,
+                                         gain_reg_);
+                    return kDeviceReply;
+                }
+                case 0x03: {  // ExControl / SetGain
+                    ++ctrl_cmds;
+                    gain_reg_ = static_cast<std::uint8_t>(param & 0x1Fu);
+                    if (on_config_change)
+                        on_config_change(sampling_enabled_, sample_rate_hz_, bits_per_sample_,
+                                         gain_reg_);
+                    return kDeviceReply;
+                }
+                case 0xFC: {  // Flush / Abort (fn_0c2023dc)
+                    ++ctrl_cmds;
+                    sampling_enabled_ = false;
+                    clear_buffer();
+                    if (on_config_change)
+                        on_config_change(sampling_enabled_, sample_rate_hz_, bits_per_sample_,
+                                         gain_reg_);
+                    return kDeviceReply;
+                }
+                default:
+                    ++ctrl_cmds;
+                    return kDeviceReply;
+            }
+        }
+        default:
+            return kUnknownCommand;
+    }
+}
+
 // ---- Bus -----------------------------------------------------------------------------------
 
 Bus::Bus(sched::Scheduler& sched, holly::Intc& holly, mem::DcMemory& memory)
@@ -454,6 +662,7 @@ void Bus::start_dma() {
                     if (expansion_[port][slot])
                         sender |= static_cast<std::uint8_t>(1u << slot);
             if (dev) {
+                dev->set_word_swapped(swap);
                 Payload out;
                 const Reply reply = dev->handle(command, args.data(), args.size(), out);
                 const auto& b = out.bytes();

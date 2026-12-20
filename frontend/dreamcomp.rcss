@@ -362,6 +362,41 @@ body.ingame #panel { background-color: rgba(8, 12, 22, 228); }
 .fill { display: block; height: 8dp; border-radius: 4dp; background-color: #4fb3ff; }
 .slider-val { display: block; width: 70dp; text-align: right; }
 
+/* microphone level meter & RTC clock controls */
+.rtc-row { cursor: default; }
+.rtc-clock {
+	display: block;
+	font-size: 18dp;
+	font-weight: 600;
+	letter-spacing: 0.5dp;
+	color: #eef4f7;
+	margin-right: 12dp;
+}
+.rtc-off {
+	display: block;
+	padding: 2dp 8dp;
+	border-radius: 5dp;
+	background-color: #222b3d;
+	font-size: 13dp;
+	font-weight: 600;
+	color: #8fd0ff;
+}
+.opt.rtc-reset { color: #e8a44a; }
+.mic-meter {
+	display: block;
+	width: 220dp;
+	height: 10dp;
+	border-radius: 5dp;
+	background-color: #283044;
+	overflow: hidden;
+}
+.mic-meter-fill {
+	display: block;
+	height: 10dp;
+	border-radius: 5dp;
+	background-color: #2de2c5;
+}
+
 .inline-button {
 	display: block;
 	padding: 5dp 16dp;

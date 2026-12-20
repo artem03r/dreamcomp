@@ -88,10 +88,15 @@ public:
     bool playable() const;
     void set_pads(std::vector<std::string> names);
     void refresh_pads();
+    void refresh_mic_devices();
+    std::string rtc_clock_text() const;
+    std::string rtc_offset_text() const;
+    void rtc_jump(std::int64_t delta_s);
+    void rtc_reset_apply();
     Rml::Element* focused() const;
     std::string focus_id() const;
     Rml::Element* element(const std::string& id) const;
-    bool capturing() const noexcept { return capture_.active; }
+    bool capturing() const noexcept { return capture_.active || ptt_capture_; }
     void draft_set(const std::string& key, const std::string& value) { draft_.set(key, value); }
     static bool script_event(const std::string& name, SDL_Event& out);
 
@@ -183,6 +188,7 @@ private:
     struct Modal {
         std::string title, text, extra;
         bool confirm_quit = false;  // "Quit <game>?" with Quit / Cancel
+        bool confirm_rtc_reset = false;  // backward clock jump warning
     };
     bool modal_open_ = false;
     Modal modal_;
@@ -193,6 +199,12 @@ private:
     bool dialog_open_ = false;
 
     std::vector<std::string> pads_;
+    std::vector<std::string> mic_devices_;
+    bool mic_devices_loaded_ = false;
+    int mic_meter_step_ = -1;
+    std::uint32_t rtc_shown_sec_ = 0;
+    std::uint64_t last_live_poll_ms_ = 0;
+    bool ptt_capture_ = false;
     dream::render::Bindings bindings_;
     bool bindings_loaded_ = false;
     int ctl_view_ = 0;    // 0 player cards, 1 mappings

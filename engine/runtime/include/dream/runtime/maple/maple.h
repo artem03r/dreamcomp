@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,7 @@ enum Command : std::uint8_t {
     kBlockWrite = 0x0C,
     kGetLastError = 0x0D,
     kSetCondition = 0x0E,
+    kMicControl = 0x0F,
 };
 enum Reply : std::uint8_t {
     kDeviceStatus = 0x05,
@@ -44,6 +46,7 @@ enum Function : std::uint32_t {
     kStorage = 0x02000000,
     kLcd = 0x04000000,
     kClock = 0x08000000,
+    kMicrophone = 0x10000000,
     kVibration = 0x00010000,
 };
 
@@ -74,6 +77,8 @@ public:
     // fills `out` with the reply payload (a multiple of 4 bytes).
     virtual Reply handle(std::uint8_t command, const std::uint32_t* args, std::size_t nwords,
                          Payload& out) = 0;
+    // Informs devices that care about raw DMA byte packing (e.g. Microphone PCM) of SB_MMSEL.
+    virtual void set_word_swapped(bool swap) noexcept { (void)swap; }
 };
 
 // A host input's travel, 0 to 1 per direction, as the controller's own byte. The pair is one axis:
@@ -131,6 +136,64 @@ public:
     std::uint32_t condition = 0;
     unsigned auto_stop_ms = 5000;
     std::uint64_t vibrations = 0;
+};
+
+// The Dreamcast Sound Input Peripheral (Microphone / HKT-7200 / Dreameye mic, dreamcomp addition).
+// Protocol verified against Katana syWssip Ver 1.04 (Seaman USA):
+//   - Command 0x03 (kDeviceReset) -> kDeviceReply (0x07), clears buffer and stops sampling.
+//   - Command 0x01 (kDeviceRequest) -> kDeviceStatus (0x05) with function code kMicrophone.
+//   - Command 0x02 (kAllStatusReq) -> kDeviceStatusAll (0x06) with optional version trailer.
+//   - Command 0x0F (kMicControl), args[0] == kMicrophone, args[1] carries 4-byte SIP subcommand:
+//       0x01 GetSamplingData -> kDataTransfer (0x08): sample count in reply byte +11, native LE
+//            PCM samples starting at reply byte +12 (straight memcpy by syWssip).
+//       0x02 BasicControl    -> bit 7 enables/disables sampling; bit 2 rate; bit 0 bit depth.
+//       0x03 ExControl/Gain  -> byte 1 sets gain (0x00..0x1F, default 0x0F).
+//       0xFC Flush/Abort     -> clears buffer, stops sampling.
+class Microphone final : public Device {
+public:
+    static constexpr std::size_t kMaxSamplesPerFrame = 240;
+    static constexpr std::size_t kRingCapacity = 11025 * 2;  // ~2 s at 11.025 kHz
+
+    Microphone() = default;
+
+    std::uint32_t functions() const noexcept override { return kMicrophone; }
+    Reply handle(std::uint8_t command, const std::uint32_t* args, std::size_t nwords,
+                 Payload& out) override;
+    void set_word_swapped(bool swap) noexcept override { word_swapped_ = swap; }
+
+    // Feeds mono 16-bit signed PCM samples into the bounded ring buffer (drop-oldest on overflow).
+    void push_samples(const std::int16_t* samples, std::size_t count);
+    void clear_buffer();
+    std::size_t buffered_samples() const;
+
+    // Guest configuration state (read by capture bridge / UI / diagnostics).
+    bool sampling_enabled() const noexcept { return sampling_enabled_; }
+    unsigned sample_rate_hz() const noexcept { return sample_rate_hz_; }
+    unsigned bits_per_sample() const noexcept { return bits_per_sample_; }
+    std::uint8_t gain_reg() const noexcept { return gain_reg_; }
+
+    // Optional callback invoked when the guest changes sampling state, rate, bits, or gain.
+    std::function<void(bool enabled, unsigned rate_hz, unsigned bits, std::uint8_t gain)>
+        on_config_change;
+    // Optional pull hook invoked during GetSamplingData before reading the ring buffer, so an
+    // audio capture bridge can drain newly arrived host samples right when the game polls.
+    std::function<void()> on_poll;
+
+    // Diagnostics
+    std::uint64_t polls = 0;
+    std::uint64_t samples_sent = 0;
+    std::uint64_t ctrl_cmds = 0;
+    std::uint64_t reset_cmds = 0;
+
+private:
+    mutable std::mutex mutex_;
+    std::vector<std::int16_t> ring_;
+    bool word_swapped_ = true;  // SB_MMSEL == 0 (Katana default)
+    bool sampling_enabled_ = false;
+    unsigned sample_rate_hz_ = 11025;
+    unsigned bits_per_sample_ = 16;
+    std::uint8_t gain_reg_ = 0x0F;
+    bool logged_ctrl_ = false;
 };
 
 // A visual memory unit, as far as a game is concerned: 128 KB of flash in 256 blocks of 512

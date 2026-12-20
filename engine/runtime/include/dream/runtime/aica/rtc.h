@@ -4,6 +4,7 @@
 // with tick() so titles see time pass on the virtual clock (deterministic across runs).
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 
 #include "dream/runtime/mem/dc_memory.h"
@@ -19,15 +20,17 @@ public:
 
     explicit Rtc(std::uint32_t seconds) noexcept : seconds_(seconds) {}
 
-    std::uint32_t seconds() const noexcept { return seconds_; }
-    void tick() noexcept { ++seconds_; }
+    std::uint32_t seconds() const noexcept { return seconds_.load(std::memory_order_relaxed); }
+    void set_seconds(std::uint32_t s) noexcept { seconds_.store(s, std::memory_order_relaxed); }
+    void tick() noexcept { seconds_.fetch_add(1u, std::memory_order_relaxed); }
 
     std::uint32_t read(std::uint32_t addr, unsigned) override {
+        const std::uint32_t s = seconds();
         switch (addr & 0xFFu) {
             case kSecondsHi:
-                return (seconds_ >> 16) & 0xFFFFu;
+                return (s >> 16) & 0xFFFFu;
             case kSecondsLo:
-                return seconds_ & 0xFFFFu;
+                return s & 0xFFFFu;
             case kEnable:
                 return enable_;
             default:
@@ -38,13 +41,13 @@ public:
         switch (addr & 0xFFu) {
             case kSecondsHi:
                 if (enable_) {
-                    seconds_ = (seconds_ & 0xFFFFu) | ((v & 0xFFFFu) << 16);
+                    set_seconds((seconds() & 0xFFFFu) | ((v & 0xFFFFu) << 16));
                     enable_ = 0;  // the high half is the last write of a set; it re-locks
                 }
                 break;
             case kSecondsLo:
                 if (enable_)
-                    seconds_ = (seconds_ & 0xFFFF0000u) | (v & 0xFFFFu);
+                    set_seconds((seconds() & 0xFFFF0000u) | (v & 0xFFFFu));
                 break;
             case kEnable:
                 enable_ = v & 1u;
@@ -55,7 +58,7 @@ public:
     }
 
 private:
-    std::uint32_t seconds_;
+    std::atomic<std::uint32_t> seconds_;
     std::uint32_t enable_ = 0;
 };
 

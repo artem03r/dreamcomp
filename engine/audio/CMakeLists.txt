@@ -7,7 +7,7 @@ if(NOT SDL3_FOUND)
   return()
 endif()
 
-add_library(dream_audio STATIC src/sdl_sink.cpp)
+add_library(dream_audio STATIC src/sdl_sink.cpp src/sdl_mic_capture.cpp)
 target_include_directories(dream_audio PUBLIC include)
 target_link_libraries(dream_audio PUBLIC SDL3::SDL3)
 dream_target_defaults(dream_audio)

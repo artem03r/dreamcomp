@@ -8,11 +8,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <sstream>
 
 #include "RmlUi_Platform_SDL.h"
 #include "dream/render/vk/window.h"
+#include "dream/runtime/aica/rtc.h"
+#include "dream/runtime/host_ext.h"
 #include "dreamcomp/port.h"
 #include "dreamcomp/settings.h"
 
@@ -659,10 +662,12 @@ std::string MenuUi::page_launcher() const {
 
 std::string MenuUi::tab_general() {
     std::string s;
-    s += row_slider("rumble", "Rumble strength", std::clamp(draft_.get_int("rumble", 100), 0, 100),
-                    "How strongly controllers with motors vibrate when the game asks for it. 0 % "
-                    "turns rumble off.",
-                    true);
+    if (!cfg_.port || cfg_.port->has_rumble) {
+        s += row_slider("rumble", "Rumble strength", std::clamp(draft_.get_int("rumble", 100), 0, 100),
+                        "How strongly controllers with motors vibrate when the game asks for it. 0 % "
+                        "turns rumble off.",
+                        true);
+    }
     if (cfg_.port && cfg_.port->independent_aim) {
         if (cfg_.port->vertical_camera_option) {
             s += row_onoff("vertical_camera", "Vertical camera",
@@ -715,6 +720,40 @@ std::string MenuUi::tab_general() {
                    "one frame twice about every 17 seconds.",
                    false);
     s += row_button("r-about", "readme", "About", "Read me", kAboutText);
+    if (cfg_.port && cfg_.port->has_rtc_controls) {
+        const auto& hc = dream::host::host_controls();
+        const bool seeded = (mode_ == Mode::InGame && hc.rtc_is_seeded && hc.rtc_is_seeded());
+        descs_["r-rtc-now"] = {
+            "Dreamcast clock",
+            seeded ? "Locked by <b>--rtc-seed</b> for this run. Remove <b>--rtc-seed</b> to sync "
+                     "with your PC clock and advance time."
+                   : "The live date and time Seaman reads from the Dreamcast AICA RTC. Changes are "
+                     "saved to <b>settings.ini</b> as <b>rtc_offset_seconds</b>.",
+            true};
+        s += "<div class=\"psection\">Clock &amp; Time</div>";
+        s += "<div id=\"r-rtc-now\" class=\"prow rtc-row\"><div class=\"plabel\">Dreamcast time"
+             "</div><div class=\"pvalue\"><span class=\"rtc-clock\" id=\"rtc-clock-val\">" +
+             esc(rtc_clock_text()) + "</span><span class=\"rtc-off\" id=\"rtc-off-val\">" +
+             esc(rtc_offset_text()) + "</span></div><span class=\"pend\"></span></div>";
+        descs_["r-rtc-jumps"] = {
+            "Advance time",
+            "Jumps the Dreamcast clock forward immediately (and persists the offset). Rolling the "
+            "clock <b>backwards</b> with Reset can trigger Seaman's time-tampering reaction.",
+            true};
+        s += "<div id=\"r-rtc-jumps\" class=\"orow\"><div class=\"oname\">Time advance</div>"
+             "<div class=\"oopts\">";
+        const std::pair<const char*, const char*> jumps[] = {
+            {"3600", "+1h"}, {"21600", "+6h"}, {"43200", "+12h"}, {"86400", "+24h"}};
+        for (const auto& [sec, lbl] : jumps) {
+            s += std::string("<div id=\"rtc-j-") + sec + "\" class=\"opt" +
+                 (seeded ? " off" : " focusable") + "\" act=\"" +
+                 (seeded ? std::string() : std::string("rtc-add:") + sec) + "\">" + lbl + "</div>";
+        }
+        s += std::string("<div id=\"rtc-reset\" class=\"opt rtc-reset") +
+             (seeded ? " off" : " focusable") + "\" act=\"" +
+             (seeded ? std::string() : std::string("rtc-ask-reset")) +
+             "\">Real Time</div></div></div>";
+    }
     return s;
 }
 
@@ -1120,6 +1159,57 @@ std::string MenuUi::tab_sound() {
                    "hits clip, which you hear as crackle.<br/><br/><b>Softened</b> rounds those "
                    "peaks off smoothly instead. Everything below them is unchanged.",
                    true);
+    if (cfg_.port && cfg_.port->has_microphone) {
+        if (!mic_devices_loaded_)
+            refresh_mic_devices();
+        s += "<div class=\"psection\">Microphone</div>";
+        const std::string cur_dev = draft_.get("mic_device");
+        const std::string shown_dev = cur_dev.empty() ? std::string("System default") : cur_dev;
+        s += row_cycle("mic_device", "Input device", shown_dev,
+                       "PC recording device mapped to the Dreamcast microphone in Port A, Socket 2.",
+                       true);
+        const int gain = std::clamp(draft_.get_int("mic_gain", 100), 0, 200);
+        const std::string gid = "r-mic_gain";
+        descs_[gid] = {"Input gain",
+                       "Microphone sensitivity multiplier (0 % to 200 %). Default is 100 %.", true};
+        s += "<div id=\"" + gid + "\" class=\"prow focusable" +
+             (draft_.pending("mic_gain") ? " pending" : "") +
+             "\" act=\"slider200:mic_gain\"><div class=\"plabel\">" +
+             name_html("mic_gain", "Input gain", true) +
+             "</div><div class=\"pvalue\"><div class=\"slider\" id=\"mic_gain-slider\">"
+             "<div class=\"track\"><div class=\"fill\" style=\"width: " +
+             std::to_string(gain / 2) + "%;\"></div></div></div><span class=\"slider-val\">" +
+             (gain == 0 ? std::string("Off") : std::to_string(gain) + " %") +
+             "</span></div><span class=\"pend\"></span></div>";
+        s += row_radio("mic_mode", "Capture mode",
+                       {{"always_on", "Always On"}, {"ptt", "Push-to-Talk"}},
+                       draft_.get("mic_mode", "always_on") == "ptt" ? "ptt" : "always_on",
+                       "<b>Always On</b> streams your mic continuously when the game listens.<br/>"
+                       "<b>Push-to-Talk</b> only sends audio while holding the PTT key.",
+                       true);
+        s += row_toggle("mic_muted", "Mute microphone", draft_.get_bool("mic_muted", false),
+                        "Silences the microphone input sent to the game.", true);
+        const std::string ptt = draft_.get("mic_ptt_key", "V");
+        s += row_button("r-mic-ptt", "mic-ptt-bind", "Push-to-talk key",
+                        ptt_capture_ ? "Press a key..." : (ptt.empty() ? "V" : ptt),
+                        "Key held to talk when Capture mode is <b>Push-to-Talk</b>. Click or "
+                        "press Enter, then press any key (Escape cancels).",
+                        true);
+        if (mode_ == Mode::InGame) {
+            const auto& hc = dream::host::host_controls();
+            const float lvl = hc.mic_level ? std::clamp(hc.mic_level(), 0.0f, 1.0f) : 0.0f;
+            const int pct = static_cast<int>(lvl * 100.0f + 0.5f);
+            descs_["r-mic-meter"] = {
+                "Live input level",
+                "Real-time microphone RMS level after gain and mute/PTT gating.", true};
+            s += "<div id=\"r-mic-meter\" class=\"prow rtc-row\"><div class=\"plabel\">Input level"
+                 "</div><div class=\"pvalue\"><div class=\"mic-meter\"><div class=\"mic-meter-fill\""
+                 " id=\"mic-meter-fill\" style=\"width: " +
+                 std::to_string(pct) + "%;\"></div></div><span class=\"slider-val\" "
+                 "id=\"mic-meter-val\">" +
+                 std::to_string(pct) + " %</span></div><span class=\"pend\"></span></div>";
+        }
+    }
     return s;
 }
 
@@ -1228,6 +1318,10 @@ std::string MenuUi::page_modal() const {
                     "<div class=\"mbuttons\">";
     if (modal_.confirm_quit)
         s += "<div id=\"modal-quit\" class=\"button danger focusable\" act=\"exit\">Quit</div>"
+             "<div id=\"modal-cancel\" class=\"button focusable\" act=\"modal-ok\">Cancel</div>";
+    else if (modal_.confirm_rtc_reset)
+        s += "<div id=\"modal-rtc-yes\" class=\"button danger focusable\" act=\"rtc-reset-ok\">"
+             "Reset Clock</div>"
              "<div id=\"modal-cancel\" class=\"button focusable\" act=\"modal-ok\">Cancel</div>";
     else
         s += "<div id=\"modal-ok\" class=\"button focusable\" act=\"modal-ok\">OK</div>";
@@ -1351,6 +1445,18 @@ void MenuUi::adjust(const std::string& key, int step) {
         draft_.set("camera_zoom",
                    cycle({{"close", ""}, {"default", ""}, {"far", ""}, {"wide", ""}},
                          draft_.get("camera_zoom", "default"), step));
+    } else if (key == "mic_gain") {
+        const int v = std::clamp(draft_.get_int(key, 100) + step * 10, 0, 200);
+        draft_.set(key, std::to_string(v));
+    } else if (key == "mic_device") {
+        if (!mic_devices_loaded_)
+            refresh_mic_devices();
+        std::vector<Choice> list{{"", "System default"}};
+        for (const auto& d : mic_devices_) list.push_back({d, d});
+        draft_.set("mic_device", cycle(list, draft_.get("mic_device"), step));
+    } else if (key == "mic_mode") {
+        draft_.set("mic_mode",
+                   cycle({{"always_on", ""}, {"ptt", ""}}, draft_.get("mic_mode", "always_on"), step));
     }
     dirty_ = true;
 }
@@ -1496,6 +1602,50 @@ void MenuUi::run_act(const std::string& act, Rml::Event* ev) {
             draft_.set(arg, std::to_string(v >= 100 ? 0 : v + 10));
             dirty_ = true;
         }
+    } else if (kind == "slider200") {
+        const float mx = ev ? ev->GetParameter<float>("mouse_x", -1.0f) : -1.0f;
+        Rml::Element* bar = doc_->GetElementById(arg + "-slider");
+        if (mx >= 0.0f && bar) {
+            const float x0 = bar->GetAbsoluteLeft() + bar->GetClientLeft();
+            const float w = bar->GetClientWidth();
+            if (w > 0.0f && mx >= x0 - 20.0f && mx <= x0 + w + 20.0f) {
+                const int v =
+                    static_cast<int>(std::clamp((mx - x0) / w, 0.0f, 1.0f) * 20.0f + 0.5f) * 10;
+                draft_.set(arg, std::to_string(v));
+                dirty_ = true;
+            }
+        } else {
+            const int v = draft_.get_int(arg, 100);
+            draft_.set(arg, std::to_string(v >= 200 ? 0 : v + 10));
+            dirty_ = true;
+        }
+    } else if (kind == "mic-ptt-bind") {
+        ptt_capture_ = true;
+        want_focus_ = "r-mic-ptt";
+        dirty_ = true;
+    } else if (kind == "rtc-add") {
+        rtc_jump(std::strtoll(arg.c_str(), nullptr, 10));
+    } else if (kind == "rtc-ask-reset") {
+        const auto& hc = dream::host::host_controls();
+        const std::int64_t off = (mode_ == Mode::InGame && hc.rtc_offset)
+                                     ? hc.rtc_offset()
+                                     : std::strtoll(cfg_.settings->get("rtc_offset_seconds", "0").c_str(),
+                                                    nullptr, 10);
+        if (off > 0) {
+            modal_open_ = true;
+            modal_ = {"Reset clock backwards?",
+                      "Your Dreamcast clock is ahead of real time (" + rtc_offset_text() +
+                          "). Rolling it back to real time may trigger Seaman's time-tampering "
+                          "warning or affect your save.",
+                      "", false, true};
+            want_focus_ = "modal-cancel";
+            dirty_ = true;
+        } else {
+            rtc_reset_apply();
+        }
+    } else if (kind == "rtc-reset-ok") {
+        modal_open_ = false;
+        rtc_reset_apply();
     } else if (kind == "mod" || kind == "modup" || kind == "moddown") {
         mod_action(kind, arg);
     } else if (kind == "open-textures") {
@@ -1648,7 +1798,7 @@ void MenuUi::ProcessEvent(Rml::Event& ev) {
             const std::string kind = act.substr(0, colon);
             const std::string arg =
                 colon == std::string::npos ? std::string() : act.substr(colon + 1);
-            if (kind == "cycle" || kind == "slider") {
+            if (kind == "cycle" || kind == "slider" || kind == "slider200") {
                 adjust(arg, step);
                 ev.StopPropagation();
                 return;
@@ -1769,6 +1919,104 @@ void MenuUi::refresh_pads() {
     set_pads(std::move(names));
 }
 
+void MenuUi::refresh_mic_devices() {
+    mic_devices_.clear();
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+        int count = 0;
+        if (SDL_AudioDeviceID* ids = SDL_GetAudioRecordingDevices(&count)) {
+            for (int i = 0; i < count; ++i) {
+                const char* n = SDL_GetAudioDeviceName(ids[i]);
+                if (n && *n)
+                    mic_devices_.emplace_back(n);
+            }
+            SDL_free(ids);
+        }
+    }
+    mic_devices_loaded_ = true;
+}
+
+std::string MenuUi::rtc_clock_text() const {
+    std::int64_t unix_s = static_cast<std::int64_t>(std::time(nullptr));
+    const auto& hc = dream::host::host_controls();
+    if (mode_ == Mode::InGame && hc.rtc_seconds) {
+        unix_s = static_cast<std::int64_t>(hc.rtc_seconds()) -
+                 static_cast<std::int64_t>(dream::aica::Rtc::kUnixEpochOffset);
+    } else {
+        unix_s += std::strtoll(cfg_.settings->get("rtc_offset_seconds", "0").c_str(), nullptr, 10);
+    }
+    const std::time_t tt = static_cast<std::time_t>(unix_s);
+    std::tm tm_buf{};
+#ifdef _WIN32
+    localtime_s(&tm_buf, &tt);
+#else
+    localtime_r(&tt, &tm_buf);
+#endif
+    char out[64];
+    std::snprintf(out, sizeof out, "%04d-%02d-%02d  %02d:%02d:%02d", tm_buf.tm_year + 1900,
+                  tm_buf.tm_mon + 1, tm_buf.tm_mday, tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
+    return out;
+}
+
+std::string MenuUi::rtc_offset_text() const {
+    const auto& hc = dream::host::host_controls();
+    if (mode_ == Mode::InGame && hc.rtc_is_seeded && hc.rtc_is_seeded())
+        return "Seeded";
+    const std::int64_t off = (mode_ == Mode::InGame && hc.rtc_offset)
+                                 ? hc.rtc_offset()
+                                 : std::strtoll(cfg_.settings->get("rtc_offset_seconds", "0").c_str(),
+                                                nullptr, 10);
+    if (off == 0)
+        return "Real time";
+    const char sign = off >= 0 ? '+' : '-';
+    const std::uint64_t abs_s = static_cast<std::uint64_t>(off >= 0 ? off : -off);
+    const std::uint64_t days = abs_s / 86400;
+    const std::uint64_t hrs = (abs_s % 86400) / 3600;
+    const std::uint64_t mins = (abs_s % 3600) / 60;
+    char out[64];
+    if (days > 0)
+        std::snprintf(out, sizeof out, "%c%llud %lluh", sign,
+                      static_cast<unsigned long long>(days), static_cast<unsigned long long>(hrs));
+    else if (hrs > 0)
+        std::snprintf(out, sizeof out, "%c%lluh %llum", sign,
+                      static_cast<unsigned long long>(hrs), static_cast<unsigned long long>(mins));
+    else
+        std::snprintf(out, sizeof out, "%c%llum", sign, static_cast<unsigned long long>(mins));
+    return out;
+}
+
+void MenuUi::rtc_jump(std::int64_t delta_s) {
+    const auto& hc = dream::host::host_controls();
+    if (mode_ == Mode::InGame && hc.rtc_advance) {
+        if (hc.rtc_is_seeded && hc.rtc_is_seeded())
+            return;
+        hc.rtc_advance(delta_s);
+        const std::int64_t off = hc.rtc_offset ? hc.rtc_offset() : delta_s;
+        cfg_.settings->set("rtc_offset_seconds", std::to_string(off));
+        cfg_.settings->save();
+    } else {
+        const std::int64_t off =
+            std::strtoll(cfg_.settings->get("rtc_offset_seconds", "0").c_str(), nullptr, 10) +
+            delta_s;
+        cfg_.settings->set("rtc_offset_seconds", std::to_string(off));
+        cfg_.settings->save();
+    }
+    toast_ = "Clock updated (" + rtc_offset_text() + ")";
+    toast_until_ = SDL_GetTicks() + 2500;
+    dirty_ = true;
+}
+
+void MenuUi::rtc_reset_apply() {
+    const auto& hc = dream::host::host_controls();
+    if (mode_ == Mode::InGame && hc.rtc_reset_realtime)
+        hc.rtc_reset_realtime();
+    cfg_.settings->set("rtc_offset_seconds", "0");
+    cfg_.settings->save();
+    toast_ = "Clock reset to real time";
+    toast_until_ = SDL_GetTicks() + 2500;
+    want_focus_ = "rtc-reset";
+    dirty_ = true;
+}
+
 void MenuUi::set_pads(std::vector<std::string> names) {
     pads_ = std::move(names);
     dirty_ = true;
@@ -1793,6 +2041,21 @@ bool MenuUi::handle(const SDL_Event& ev, const MouseMap& map) {
         ev.button.button == swallow_mouse_up_) {
         swallow_mouse_up_ = 0;
         return true;
+    }
+    if (ptt_capture_) {
+        if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+            ptt_capture_ = false;
+            if (ev.key.key != SDLK_ESCAPE) {
+                const char* n = SDL_GetScancodeName(ev.key.scancode);
+                if (n && *n)
+                    draft_.set("mic_ptt_key", n);
+            }
+            want_focus_ = "r-mic-ptt";
+            dirty_ = true;
+            return true;
+        }
+        if (ev.type == SDL_EVENT_KEY_UP || ev.type == SDL_EVENT_TEXT_INPUT)
+            return true;
     }
     if (capture_.active && capture_event(ev))
         return true;
@@ -1909,6 +2172,38 @@ void MenuUi::tick() {
     if (!toast_.empty() && SDL_GetTicks() >= toast_until_) {
         toast_.clear();
         dirty_ = true;
+    }
+    // Live RTC readout & Microphone RMS meter updates while panel is open.
+    if (panel_ && doc_ && mode_ == Mode::InGame) {
+        const std::uint64_t now = SDL_GetTicks();
+        if (now - last_live_poll_ms_ >= 50) {
+            last_live_poll_ms_ = now;
+            const auto& hc = dream::host::host_controls();
+            if (tab_ == 0 && cfg_.port && cfg_.port->has_rtc_controls && hc.rtc_seconds) {
+                const std::uint32_t sec = hc.rtc_seconds();
+                if (sec != rtc_shown_sec_) {
+                    rtc_shown_sec_ = sec;
+                    if (auto* el = doc_->GetElementById("rtc-clock-val"))
+                        el->SetInnerRML(esc(rtc_clock_text()));
+                    if (auto* el = doc_->GetElementById("rtc-off-val"))
+                        el->SetInnerRML(esc(rtc_offset_text()));
+                    redraw_ = true;
+                }
+            }
+            if (tab_ == 3 && cfg_.port && cfg_.port->has_microphone && hc.mic_level) {
+                const float lvl = std::clamp(hc.mic_level(), 0.0f, 1.0f);
+                const int step = static_cast<int>(lvl * 20.0f + 0.5f);
+                if (step != mic_meter_step_) {
+                    mic_meter_step_ = step;
+                    const int pct = step * 5;
+                    if (auto* el = doc_->GetElementById("mic-meter-fill"))
+                        el->SetProperty("width", std::to_string(pct) + "%");
+                    if (auto* el = doc_->GetElementById("mic-meter-val"))
+                        el->SetInnerRML(std::to_string(pct) + " %");
+                    redraw_ = true;
+                }
+            }
+        }
     }
     if (dirty_)
         rebuild();

@@ -110,9 +110,42 @@ void drop_flag(std::vector<std::string>& a, const char* f, bool takes_value) {
 // (first wins, docs/MODS.md). A flag the user passed wins over the setting.
 void add_input_and_mod_flags(std::vector<std::string>& args,
                              const std::filesystem::path& config_dir) {
-    if (!has_flag(args, "--rumble") && !g_settings.get("rumble").empty()) {
+    if (g_port && !g_port->has_rumble) {
+        if (!has_flag(args, "--no-rumble"))
+            args.push_back("--no-rumble");
+    } else if (!has_flag(args, "--rumble") && !g_settings.get("rumble").empty()) {
         args.push_back("--rumble");
         args.push_back(std::to_string(std::clamp(g_settings.get_int("rumble", 100), 0, 100)));
+    }
+    if (g_port && g_port->has_microphone) {
+        if (!has_flag(args, "--mic"))
+            args.push_back("--mic");
+        const std::string dev = g_settings.get("mic_device");
+        if (!has_flag(args, "--mic-device") && !dev.empty()) {
+            args.push_back("--mic-device");
+            args.push_back(dev);
+        }
+        if (!has_flag(args, "--mic-gain") && !g_settings.get("mic_gain").empty()) {
+            args.push_back("--mic-gain");
+            args.push_back(std::to_string(std::clamp(g_settings.get_int("mic_gain", 100), 0, 200)));
+        }
+        const std::string mode = g_settings.get("mic_mode", "always_on");
+        if (!has_flag(args, "--mic-mode") && (mode == "ptt" || mode == "always_on")) {
+            args.push_back("--mic-mode");
+            args.push_back(mode);
+        }
+        if (!has_flag(args, "--mic-muted") && g_settings.get_bool("mic_muted", false))
+            args.push_back("--mic-muted");
+        const std::string ptt = g_settings.get("mic_ptt_key");
+        if (!has_flag(args, "--mic-ptt-key") && !ptt.empty()) {
+            args.push_back("--mic-ptt-key");
+            args.push_back(ptt);
+        }
+    }
+    if (!has_flag(args, "--rtc-seed") && !has_flag(args, "--rtc-offset") &&
+        !g_settings.get("rtc_offset_seconds").empty()) {
+        args.push_back("--rtc-offset");
+        args.push_back(g_settings.get("rtc_offset_seconds"));
     }
     if (!has_flag(args, "--volume") && !g_settings.get("volume").empty()) {
         args.push_back("--volume");
@@ -285,7 +318,9 @@ public:
                  key == "fullscreen" || key == "scale" || key == "rumble" || key == "mods" || key == "volume" || key == "clip" ||
                  key == "fps" || key == "frame_timing" || key == "latency" || key == "invert_y" ||
                  key == "vertical_camera" || key == "camera_zoom" ||
-                 key == "unlock_all_characters"))
+                 key == "unlock_all_characters" ||
+                 key == "mic_device" || key == "mic_gain" || key == "mic_mode" ||
+                 key == "mic_muted" || key == "mic_ptt_key" || key == "rtc_offset_seconds"))
                 g_settings.set(key, kv.substr(eq + 1));
         }
         // The aspect flags decide the render target's shape, which the engine needs before it
@@ -776,9 +811,21 @@ public:
                     std::getenv("DREAMCOMP_NO_SHARP_2D") == nullptr;
         apply_presentation();
         auto& hc = dream::host::host_controls();
-        if (hc.set_rumble)
+        if (hc.set_rumble && (!g_port || g_port->has_rumble))
             hc.set_rumble(static_cast<float>(std::clamp(g_settings.get_int("rumble", 100), 0, 100)) /
                           100.0f);
+        if (g_port && g_port->has_microphone) {
+            if (hc.set_mic_device)
+                hc.set_mic_device(g_settings.get("mic_device"));
+            if (hc.set_mic_gain)
+                hc.set_mic_gain(std::clamp(g_settings.get_int("mic_gain", 100), 0, 200));
+            if (hc.set_mic_mode)
+                hc.set_mic_mode(g_settings.get("mic_mode", "always_on"));
+            if (hc.set_mic_muted)
+                hc.set_mic_muted(g_settings.get_bool("mic_muted", false));
+            if (hc.set_mic_ptt_key)
+                hc.set_mic_ptt_key(g_settings.get("mic_ptt_key", "V"));
+        }
         if (hc.set_volume)
             hc.set_volume(static_cast<float>(std::clamp(g_settings.get_int("volume", 100), 0, 100)) /
                           100.0f);
