@@ -65,6 +65,13 @@ private:
     Context* ctx_ = nullptr;
     VkExtent2D extent_{};
     AttachmentImage colour_, depth_;
+    VkImageView depth_sample_view_ = VK_NULL_HANDLE;
+    bool depth_sampleable_ = false;
+    bool depth_has_stencil_ = false;
+    VkFramebuffer oit_accum_fb_ = VK_NULL_HANDLE;
+    VkFramebuffer oit_resolve_fb_ = VK_NULL_HANDLE;
+    VkRenderPass oit_accum_pass_ref_ = VK_NULL_HANDLE;
+    VkRenderPass oit_resolve_pass_ref_ = VK_NULL_HANDLE;
     VkRenderPass render_pass_ = VK_NULL_HANDLE;
     VkFramebuffer framebuffer_ = VK_NULL_HANDLE;
     VkCommandPool pool_ = VK_NULL_HANDLE;

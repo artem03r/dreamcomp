@@ -26,12 +26,32 @@ bool Offscreen::create(Context& ctx, std::uint32_t width, std::uint32_t height) 
         return false;
     }
     const VkFormat depth_format = pick_depth_format(ctx.physical_device());
-    if (!depth_.create(ctx, depth_format, extent_, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-                       format_has_stencil(depth_format)
+    depth_has_stencil_ = format_has_stencil(depth_format);
+    VkFormatProperties depth_props{};
+    vkGetPhysicalDeviceFormatProperties(ctx.physical_device(), depth_format, &depth_props);
+    depth_sampleable_ =
+        (depth_props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
+    const VkImageUsageFlags depth_usage =
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+        (depth_sampleable_ ? VK_IMAGE_USAGE_SAMPLED_BIT : 0u);
+    if (!depth_.create(ctx, depth_format, extent_, depth_usage,
+                       depth_has_stencil_
                            ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT
                            : VK_IMAGE_ASPECT_DEPTH_BIT)) {
         error_ = "could not create the offscreen depth attachment";
         return false;
+    }
+    if (depth_sampleable_) {
+        VkImageViewCreateInfo dvci{};
+        dvci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        dvci.image = depth_.image();
+        dvci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        dvci.format = depth_format;
+        dvci.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+        if (vkCreateImageView(ctx.device(), &dvci, nullptr, &depth_sample_view_) != VK_SUCCESS) {
+            depth_sample_view_ = VK_NULL_HANDLE;
+            depth_sampleable_ = false;
+        }
     }
 
     VkAttachmentDescription attachments[2]{};
@@ -46,7 +66,8 @@ bool Offscreen::create(Context& ctx, std::uint32_t width, std::uint32_t height) 
     attachments[1].format = depth_format;
     attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
     attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attachments[1].storeOp =
+        depth_sampleable_ ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
     attachments[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;  // modifier volumes start clear
     attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     attachments[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -136,11 +157,24 @@ void Offscreen::destroy() {
             vkDestroyFence(dev, fence_, nullptr);
         if (pool_)
             vkDestroyCommandPool(dev, pool_, nullptr);  // frees cmd_ with it
+        if (oit_accum_fb_)
+            vkDestroyFramebuffer(dev, oit_accum_fb_, nullptr);
+        if (oit_resolve_fb_)
+            vkDestroyFramebuffer(dev, oit_resolve_fb_, nullptr);
+        if (depth_sample_view_)
+            vkDestroyImageView(dev, depth_sample_view_, nullptr);
         if (framebuffer_)
             vkDestroyFramebuffer(dev, framebuffer_, nullptr);
         if (render_pass_)
             vkDestroyRenderPass(dev, render_pass_, nullptr);
     }
+    oit_accum_fb_ = VK_NULL_HANDLE;
+    oit_resolve_fb_ = VK_NULL_HANDLE;
+    oit_accum_pass_ref_ = VK_NULL_HANDLE;
+    oit_resolve_pass_ref_ = VK_NULL_HANDLE;
+    depth_sample_view_ = VK_NULL_HANDLE;
+    depth_sampleable_ = false;
+    depth_has_stencil_ = false;
     fence_ = VK_NULL_HANDLE;
     pool_ = VK_NULL_HANDLE;
     cmd_ = VK_NULL_HANDLE;
@@ -177,6 +211,48 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
                          VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 0,
                          nullptr);
 
+    const bool use_oit = depth_sampleable_ && depth_sample_view_ &&
+                         renderer.should_use_oit(frame, geometry) &&
+                         renderer.ensure_oit_targets(extent_);
+    if (use_oit) {
+        if (oit_accum_pass_ref_ != renderer.oit_accum_pass()) {
+            if (oit_accum_fb_)
+                vkDestroyFramebuffer(ctx_->device(), oit_accum_fb_, nullptr);
+            const VkImageView view = colour_.view();
+            VkFramebufferCreateInfo fbci{};
+            fbci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+            fbci.renderPass = renderer.oit_accum_pass();
+            fbci.attachmentCount = 1;
+            fbci.pAttachments = &view;
+            fbci.width = extent_.width;
+            fbci.height = extent_.height;
+            fbci.layers = 1;
+            if (vkCreateFramebuffer(ctx_->device(), &fbci, nullptr, &oit_accum_fb_) != VK_SUCCESS)
+                oit_accum_fb_ = VK_NULL_HANDLE;
+            oit_accum_pass_ref_ = renderer.oit_accum_pass();
+        }
+        if (oit_resolve_pass_ref_ != renderer.oit_resolve_pass()) {
+            if (oit_resolve_fb_)
+                vkDestroyFramebuffer(ctx_->device(), oit_resolve_fb_, nullptr);
+            const VkImageView view = colour_.view();
+            VkFramebufferCreateInfo fbci{};
+            fbci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+            fbci.renderPass = renderer.oit_resolve_pass();
+            fbci.attachmentCount = 1;
+            fbci.pAttachments = &view;
+            fbci.width = extent_.width;
+            fbci.height = extent_.height;
+            fbci.layers = 1;
+            if (vkCreateFramebuffer(ctx_->device(), &fbci, nullptr, &oit_resolve_fb_) !=
+                VK_SUCCESS)
+                oit_resolve_fb_ = VK_NULL_HANDLE;
+            oit_resolve_pass_ref_ = renderer.oit_resolve_pass();
+        }
+    }
+    const bool run_oit = use_oit && oit_accum_fb_ && oit_resolve_fb_;
+    if (run_oit)
+        renderer.clear_oit(cmd_, extent_);
+
     VkClearValue clears[2]{};
     clears[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
     clears[1].depthStencil = {0.0f, 0};  // the hardware's depth grows towards the viewer
@@ -194,8 +270,40 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
     const VkRect2D scissor{{0, 0}, extent_};
     vkCmdSetViewport(cmd_, 0, 1, &viewport);
     vkCmdSetScissor(cmd_, 0, 1, &scissor);
-    renderer.draw(cmd_, frame, geometry, extent_);
-    vkCmdEndRenderPass(cmd_);
+    if (run_oit) {
+        renderer.draw_opaque_and_modvol(cmd_, frame, geometry, extent_);
+        vkCmdEndRenderPass(cmd_);
+
+        renderer.copy_oit_background(cmd_, colour_.image(), depth_.image(), depth_has_stencil_,
+                                     extent_);
+
+        VkRenderPassBeginInfo accum_bi{};
+        accum_bi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        accum_bi.renderPass = renderer.oit_accum_pass();
+        accum_bi.framebuffer = oit_accum_fb_;
+        accum_bi.renderArea.extent = extent_;
+        vkCmdBeginRenderPass(cmd_, &accum_bi, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdSetViewport(cmd_, 0, 1, &viewport);
+        vkCmdSetScissor(cmd_, 0, 1, &scissor);
+        renderer.draw_oit_translucent(cmd_, frame, geometry, extent_, depth_sample_view_);
+        vkCmdEndRenderPass(cmd_);
+
+        renderer.barrier_oit_resolve(cmd_);
+
+        VkRenderPassBeginInfo res_bi{};
+        res_bi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        res_bi.renderPass = renderer.oit_resolve_pass();
+        res_bi.framebuffer = oit_resolve_fb_;
+        res_bi.renderArea.extent = extent_;
+        vkCmdBeginRenderPass(cmd_, &res_bi, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdSetViewport(cmd_, 0, 1, &viewport);
+        vkCmdSetScissor(cmd_, 0, 1, &scissor);
+        renderer.draw_oit_resolve(cmd_, extent_);
+        vkCmdEndRenderPass(cmd_);
+    } else {
+        renderer.draw(cmd_, frame, geometry, extent_);
+        vkCmdEndRenderPass(cmd_);
+    }
 
     // The render pass left the colour image as a transfer source, so the copy needs no barrier of
     // its own; the subpass dependency above orders it.

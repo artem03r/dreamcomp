@@ -58,7 +58,7 @@ public:
     // valid for any compatible pass, but the handle passed to create() must not outlive its
     // pass: when the target is rebuilt, hand the renderer the new one, or the next pipeline is
     // created against a destroyed pass (a crash inside the driver).
-    void set_render_pass(VkRenderPass pass) noexcept { render_pass_ = pass; }
+    void set_render_pass(VkRenderPass pass) noexcept;
     // Persistent pipelines (dreamcomp): loads a Vulkan pipeline cache and the list of pipeline
     // variants earlier runs used from `path`, and creates those variants now, so none is compiled
     // mid-game (a 10-30 ms hitch each on some drivers). destroy() writes both back. Call after
@@ -73,6 +73,23 @@ public:
     // the same buffer as `cmd` provided draw() is called before the render pass begins.
     void draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry& geometry,
               VkExtent2D target);
+    // Per-pixel translucent OIT (dreamcomp, PowerVR2 autosort): used by Offscreen when
+    // fragmentStoresAndAtomics is available, geometry.autosort is true, the translucent list is
+    // non-empty, and DREAM_NO_OIT is unset. Falls back cleanly to draw() otherwise.
+    bool should_use_oit(const Frame& frame, const FrameGeometry& geometry) const noexcept;
+    bool ensure_oit_targets(VkExtent2D target);
+    VkRenderPass oit_accum_pass() const noexcept { return oit_accum_pass_; }
+    VkRenderPass oit_resolve_pass() const noexcept { return oit_resolve_pass_; }
+    void clear_oit(VkCommandBuffer cmd, VkExtent2D target);
+    void draw_opaque_and_modvol(VkCommandBuffer cmd, const Frame& frame,
+                                const FrameGeometry& geometry, VkExtent2D target);
+    void copy_oit_background(VkCommandBuffer cmd, VkImage color_image, VkImage depth_image,
+                             bool depth_has_stencil, VkExtent2D target);
+    void draw_oit_translucent(VkCommandBuffer cmd, const Frame& frame,
+                              const FrameGeometry& geometry, VkExtent2D target,
+                              VkImageView depth_view);
+    void barrier_oit_resolve(VkCommandBuffer cmd);
+    void draw_oit_resolve(VkCommandBuffer cmd, VkExtent2D target);
     // Decodes and uploads every texture the frame needs. Call outside the render pass.
     void prepare(VkCommandBuffer upload, const Frame& frame, std::uint32_t stride_width = 0);
     // Bring-up aid: draw every list with blending off, to see the geometry a frame contains
@@ -125,6 +142,48 @@ private:
     void save_pipeline_cache();
     VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
     std::string pipeline_cache_path_;
+
+    void draw_impl(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry& geometry,
+                   VkExtent2D target, bool include_translucent);
+    bool create_oit_objects();
+    void destroy_oit_targets();
+    void destroy_oit_objects();
+    struct OitBuffer {
+        VkBuffer handle = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkDeviceSize capacity = 0;
+    };
+    bool ensure_oit_buffer(OitBuffer& buf, VkDeviceSize bytes, VkBufferUsageFlags usage);
+    void destroy_oit_buffer(OitBuffer& buf);
+    VkPipeline oit_accum_pipeline(std::uint32_t cull);
+    VkDescriptorSet oit_accum_set_for(VkImageView depth_view);
+
+    bool oit_ready_ = false;
+    bool oit_env_disabled_ = false;
+    bool oit_bg_initialized_ = false;
+    std::uint32_t oit_width_ = 0, oit_height_ = 0, oit_max_nodes_ = 0;
+    VkShaderModule oit_accum_fs_ = VK_NULL_HANDLE;
+    VkShaderModule oit_resolve_vs_ = VK_NULL_HANDLE;
+    VkShaderModule oit_resolve_fs_ = VK_NULL_HANDLE;
+    VkRenderPass oit_accum_pass_ = VK_NULL_HANDLE;
+    VkRenderPass oit_resolve_pass_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout oit_accum_set_layout_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout oit_resolve_set_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool oit_desc_pool_ = VK_NULL_HANDLE;
+    VkPipelineLayout oit_accum_layout_ = VK_NULL_HANDLE;
+    VkPipelineLayout oit_resolve_layout_ = VK_NULL_HANDLE;
+    VkPipeline oit_accum_pipelines_[4]{};
+    VkPipeline oit_resolve_pipeline_ = VK_NULL_HANDLE;
+    VkSampler oit_sampler_ = VK_NULL_HANDLE;
+    AttachmentImage oit_bg_image_;
+    OitBuffer oit_head_, oit_counter_, oit_nodes_;
+    VkDescriptorSet oit_resolve_set_ = VK_NULL_HANDLE;
+    static constexpr unsigned kOitDepthSets = 4;
+    VkDescriptorSet oit_accum_sets_[kOitDepthSets]{};
+    VkImageView oit_depth_views_[kOitDepthSets]{};
+    std::uint64_t oit_depth_used_[kOitDepthSets]{};
+    std::uint64_t oit_frame_seq_ = 0;
+    VkBuffer oit_last_vb_ = VK_NULL_HANDLE;
 
     Context* ctx_ = nullptr;
     VkRenderPass render_pass_ = VK_NULL_HANDLE;
