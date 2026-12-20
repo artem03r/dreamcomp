@@ -59,10 +59,18 @@ struct PortInfo {
         // Flat polygons too, not only sprites (dreamcomp): some 2D screens draw their pieces as
         // ordinary polygons at one depth (Soulcalibur's character select portraits).
         bool polygons = false;
+        // Minimum 1/w depth for flat type-4 polygons when `polygons` is true (0 = any depth).
+        // Keeps 3D-projected world/HUD panels at lower 1/w from being double-squeezed while still
+        // correcting screen-space 2D UI boxes drawn as flat polygons at overlay depths.
+        float polygon_min_z = 0.0f;
         // A depth whose flat pieces together cover more than this share of the 640x480 screen is
         // a backdrop (tiled full-screen art, e.g. Soulcalibur's attract-mode character intros),
         // not HUD; it is left to fill the widened picture (dreamcomp).
         float backdrop_cover = 0.6f;
+        // When false, the HUD stays centred in the 4:3 safe area (edges = false) regardless of
+        // saved hud_layout, and the Graphics tab hides the Expanded HUD layout toggle. Use for
+        // titles that layer 2D sprites over 3D-projected UI panels.
+        bool allow_edges = true;
     };
     HudRule hud;
 

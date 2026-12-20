@@ -255,6 +255,25 @@ int main(int argc, char** argv) {
         CHECK(((f.lists[2][5].tsp >> 13) & 3u) == 0);
     }
 
+    // polygon_min_z: flat type-4 UI box at z=0.083f is corrected while a flat type-4 panel at
+    // z=0.052f (3D-projected) is left untouched.
+    {
+        PortInfo::HudRule pr;
+        pr.enabled = true;
+        pr.overlay_z = 0.06f;
+        pr.polygons = true;
+        pr.polygon_min_z = 0.06f;
+        dream::render::Frame f;
+        sprite(f, 4, 200, 138, 340, 0.083f, 0, 4);   // overlay UI box
+        sprite(f, 120, 390, 270, 430, 0.052f, 0, 4); // 3D-projected panel
+        hud::Overrides none;
+        hud::Stats st;
+        hud::correct(f, pr, aspect, false, true, none, nullptr, st);
+        CHECK(st.corrected == 1);
+        CHECK(near(left_x(f, 0), 320 + (4 - 320) * k));
+        CHECK(near(left_x(f, 1), 120.0f));
+    }
+
     if (g_fail)
         std::fprintf(stderr, "%d check(s) failed\n", g_fail);
     else

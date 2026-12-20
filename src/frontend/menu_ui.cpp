@@ -661,6 +661,12 @@ std::string MenuUi::tab_general() {
                     "How strongly controllers with motors vibrate when the game asks for it. 0 % "
                     "turns rumble off.",
                     true);
+    if (cfg_.port && cfg_.port->independent_aim) {
+        s += row_onoff("invert_y", "Invert Y-axis", draft_.get_bool("invert_y", false),
+                       "Reverses vertical camera look for the right analogue stick and mouse view "
+                       "(pushing up looks down, pulling down looks up).",
+                       true);
+    }
     s += row_radio("fps", "Frame rate", {{"auto", "Auto"}, {"120", "120"}, {"60", "60"}},
                    draft_.get("fps", (cfg_.port && cfg_.port->default_fps) ? cfg_.port->default_fps : "auto"),
                    "<b>Auto</b> blends an in-between frame between the game's frames on displays "
@@ -770,6 +776,23 @@ std::string MenuUi::controls_mappings() {
                  (nearest == pct ? " sel" : "") + " focusable\" act=\"ctl-mouse-sens:" + p +
                  "\">" + p + "%</div>";
         }
+        s += "</div></div>";
+    }
+    if (cfg_.port && cfg_.port->independent_aim) {
+        const bool inv_y = cfg_.settings->get_bool("invert_y", false);
+        descs_["r-invert-y"] = {
+            "Invert Y-axis",
+            "Reverses vertical camera look for the right analogue stick and mouse view "
+            "(pushing up looks down, pulling down looks up).",
+            true};
+        s += "<div id=\"r-invert-y\" class=\"orow\"><div class=\"oname\">Invert Y-axis</div>"
+             "<div class=\"oopts\">";
+        s += std::string("<div id=\"o-invert-y-0\" class=\"opt") +
+             (!inv_y ? " sel" : "") +
+             " focusable\" act=\"ctl-invert-y:0\">Off</div>";
+        s += std::string("<div id=\"o-invert-y-1\" class=\"opt") +
+             (inv_y ? " sel" : "") +
+             " focusable\" act=\"ctl-invert-y:1\">On</div>";
         s += "</div></div>";
     }
     const auto& dev = editing();
@@ -1018,7 +1041,7 @@ std::string MenuUi::tab_graphics() {
                    "frames, and an occasional frame may repeat.",
                    false);
 #endif
-    if (cfg_.port && cfg_.port->hud.enabled) {
+    if (cfg_.port && cfg_.port->hud.enabled && cfg_.port->hud.allow_edges) {
         // With Expanded the HUD is never stretched; this only says where it sits.
         const bool wide = draft_expanded();
         s += row_radio("hud_layout", "HUD layout",
@@ -1468,6 +1491,13 @@ void MenuUi::run_act(const std::string& act, Rml::Event* ev) {
         bindings_.mouse_sensitivity = sens;
         save_bindings();
         want_focus_ = "o-mouse-sens-" + std::to_string(sens);
+        dirty_ = true;
+    } else if (kind == "ctl-invert-y") {
+        const bool on = (arg == "1" || arg == "true");
+        cfg_.settings->set_bool("invert_y", on);
+        cfg_.settings->save();
+        draft_.set("invert_y", on ? "true" : "false");
+        want_focus_ = std::string("o-invert-y-") + (on ? "1" : "0");
         dirty_ = true;
     } else if (kind == "ctl-wasd-mouse") {
         bindings_.keyboard =

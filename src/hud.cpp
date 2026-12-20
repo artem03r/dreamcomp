@@ -207,9 +207,9 @@ void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float a
                 return false;
         return true;
     };
-    auto eligible = [&](const dream::render::Polygon& p) {
+    auto eligible = [&](const dream::render::Polygon& p, float z) {
         const std::uint32_t type = type_of(p);
-        return type == 5u || (rule.polygons && type == 4u);
+        return type == 5u || (rule.polygons && type == 4u && z >= rule.polygon_min_z);
     };
     auto rect = [&](const dream::render::Polygon& p, float& x0, float& x1, float& y0, float& y1) {
         x0 = y0 = 1e30f;
@@ -230,7 +230,7 @@ void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float a
     for (const auto& list : frame.lists)
         for (const auto& p : list) {
             float z;
-            if (!flat(p, z) || !eligible(p))
+            if (!flat(p, z) || !eligible(p, z))
                 continue;
             ++counts[z];
             float x0, x1, y0, y1;
@@ -279,7 +279,7 @@ void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float a
                 items.push_back({&p, x0, x1, y0, y1, a, m});
                 continue;
             }
-            bool hud = eligible(p);
+            bool hud = eligible(p, z);
             if (hud && z < rule.overlay_z && counts[z] < rule.min_shared)
                 hud = false;
             if (hud && cover[z] > backdrop_area)
@@ -289,7 +289,7 @@ void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float a
             if (hud) {
                 items.push_back({&p, x0, x1, y0, y1, Anchor::Auto, -1});
             } else if (snapshot && x1 - x0 >= 2.0f && y1 - y0 >= 2.0f && x1 - x0 <= rule.full_width &&
-                       (x1 - x0) * (y1 - y0) < backdrop_area && !(eligible(p) && cover[z] > backdrop_area)) {
+                       (x1 - x0) * (y1 - y0) < backdrop_area && !(eligible(p, z) && cover[z] > backdrop_area)) {
                 // Offered for adding: flat pieces of a sensible size (not screen-wide strips or
                 // backdrops, which only clutter the editor).
                 Box b;

@@ -283,7 +283,7 @@ public:
             if (eq != std::string::npos &&
                 (key == "texture_pack" || key == "dump_textures" || key == "aspect" ||
                  key == "fullscreen" || key == "scale" || key == "rumble" || key == "mods" || key == "volume" || key == "clip" ||
-                 key == "fps" || key == "frame_timing" || key == "latency"))
+                 key == "fps" || key == "frame_timing" || key == "latency" || key == "invert_y"))
                 g_settings.set(key, kv.substr(eq + 1));
         }
         // The aspect flags decide the render target's shape, which the engine needs before it
@@ -479,7 +479,8 @@ public:
         // Always on: a widened picture never stretches the HUD (Daniel's rule).
         // DREAMCOMP_NO_HUD_FIX=1 shows the stretched HUD, for comparison.
         hud_fix_ = std::getenv("DREAMCOMP_NO_HUD_FIX") == nullptr;
-        hud_edges_ = g_settings.get("hud_layout", "edges") != "center";
+        const bool allow_edges = !g_port || g_port->hud.allow_edges;
+        hud_edges_ = allow_edges && g_settings.get("hud_layout", "edges") != "center";
         // `sharp_2d` (default true): 1:1 2D quads point sampled, as the console showed them at 1x
         // (include/dreamcomp/sharp2d.h). DREAMCOMP_NO_SHARP_2D=1 forces it off, for comparison.
         sharp_2d_ = g_settings.get_bool("sharp_2d", true) &&
@@ -763,7 +764,8 @@ public:
         // Always on: a widened picture never stretches the HUD (Daniel's rule).
         // DREAMCOMP_NO_HUD_FIX=1 shows the stretched HUD, for comparison.
         hud_fix_ = std::getenv("DREAMCOMP_NO_HUD_FIX") == nullptr;
-        hud_edges_ = g_settings.get("hud_layout", "edges") != "center";
+        const bool allow_edges = !g_port || g_port->hud.allow_edges;
+        hud_edges_ = allow_edges && g_settings.get("hud_layout", "edges") != "center";
         // `sharp_2d` (default true): 1:1 2D quads point sampled, as the console showed them at 1x
         // (include/dreamcomp/sharp2d.h). DREAMCOMP_NO_SHARP_2D=1 forces it off, for comparison.
         sharp_2d_ = g_settings.get_bool("sharp_2d", true) &&
