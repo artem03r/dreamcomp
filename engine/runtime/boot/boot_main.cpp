@@ -3004,15 +3004,14 @@ int main(int argc, char** argv) {
     // two runs of the same build remain deterministic and comparable.
     const std::uint32_t initial_dc_rtc =
         rtc_seed ? (static_cast<std::uint32_t>(rtc_seed) + dream::aica::Rtc::kUnixEpochOffset)
-                 : static_cast<std::uint32_t>(static_cast<std::int64_t>(std::time(nullptr)) +
-                                              rtc_offset_s +
-                                              static_cast<std::int64_t>(dream::aica::Rtc::kUnixEpochOffset));
+                 : static_cast<std::uint32_t>(dream::aica::Rtc::host_local_seconds() +
+                                              rtc_offset_s);
     dream::aica::Rtc aica_rtc(initial_dc_rtc);
     if (rtc_seed)
         std::printf("rtc: seed=%llu -> dc=%u\n", static_cast<unsigned long long>(rtc_seed),
                     initial_dc_rtc);
     else
-        std::printf("rtc: host%+lld s -> dc=%u\n", static_cast<long long>(rtc_offset_s),
+        std::printf("rtc: local%+lld s -> dc=%u\n", static_cast<long long>(rtc_offset_s),
                     initial_dc_rtc);
     sys.memory.map_mmio(dream::aica::Rtc::kBase, dream::aica::Rtc::kEnd, &aica_rtc);
     int rtc_tick = -1;
@@ -3129,9 +3128,7 @@ int main(int argc, char** argv) {
             if (rtc_seed != 0)
                 return false;
             const std::int64_t old_s = static_cast<std::int64_t>(aica_rtc.seconds());
-            const std::int64_t now_dc =
-                static_cast<std::int64_t>(std::time(nullptr)) +
-                static_cast<std::int64_t>(dream::aica::Rtc::kUnixEpochOffset);
+            const std::int64_t now_dc = dream::aica::Rtc::host_local_seconds();
             rtc_offset_atomic.store(0, std::memory_order_relaxed);
             aica_rtc.set_seconds(static_cast<std::uint32_t>(now_dc));
             return now_dc < old_s;

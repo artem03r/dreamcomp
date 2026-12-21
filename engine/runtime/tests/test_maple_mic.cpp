@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <ctime>
 #include <vector>
 
 #include "dream/runtime/aica/rtc.h"
@@ -142,4 +143,33 @@ TEST_CASE("aica rtc: set_seconds updates live clock") {
     CHECK(rtc.seconds() == 87400u);
     rtc.tick();
     CHECK(rtc.seconds() == 87401u);
+}
+
+TEST_CASE("aica rtc: host_local_seconds encodes local wall-clock calendar") {
+    const std::time_t now = std::time(nullptr);
+    const std::int64_t dc_local = dream::aica::Rtc::host_local_seconds();
+    const std::time_t unix_local =
+        static_cast<std::time_t>(dc_local - static_cast<std::int64_t>(dream::aica::Rtc::kUnixEpochOffset));
+    std::tm lt{};
+    std::tm gt{};
+#ifdef _WIN32
+    localtime_s(&lt, &now);
+    gmtime_s(&gt, &unix_local);
+#else
+    localtime_r(&now, &lt);
+    gmtime_r(&unix_local, &gt);
+#endif
+    // Compare calendar fields (allow 1 s roll between the two calls).
+    lt.tm_isdst = 0;
+#ifdef _WIN32
+    const std::int64_t expected_local_unix = static_cast<std::int64_t>(_mkgmtime(&lt));
+#else
+    const std::int64_t expected_local_unix = static_cast<std::int64_t>(timegm(&lt));
+#endif
+    const std::int64_t diff = static_cast<std::int64_t>(unix_local) - expected_local_unix;
+    CHECK(diff >= -1);
+    CHECK(diff <= 2);
+    CHECK(gt.tm_year == lt.tm_year);
+    CHECK(gt.tm_mon == lt.tm_mon);
+    CHECK(gt.tm_mday == lt.tm_mday);
 }

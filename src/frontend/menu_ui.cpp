@@ -1936,20 +1936,21 @@ void MenuUi::refresh_mic_devices() {
 }
 
 std::string MenuUi::rtc_clock_text() const {
-    std::int64_t unix_s = static_cast<std::int64_t>(std::time(nullptr));
     const auto& hc = dream::host::host_controls();
-    if (mode_ == Mode::InGame && hc.rtc_seconds) {
-        unix_s = static_cast<std::int64_t>(hc.rtc_seconds()) -
-                 static_cast<std::int64_t>(dream::aica::Rtc::kUnixEpochOffset);
-    } else {
-        unix_s += std::strtoll(cfg_.settings->get("rtc_offset_seconds", "0").c_str(), nullptr, 10);
-    }
-    const std::time_t tt = static_cast<std::time_t>(unix_s);
+    std::int64_t dc_s = dream::aica::Rtc::host_local_seconds() +
+                        std::strtoll(cfg_.settings->get("rtc_offset_seconds", "0").c_str(),
+                                     nullptr, 10);
+    if (mode_ == Mode::InGame && hc.rtc_seconds)
+        dc_s = static_cast<std::int64_t>(hc.rtc_seconds());
+    // Dreamcast RTC seconds already encode local wall-clock time (no timezone register), so format
+    // with gmtime to avoid applying the host timezone offset a second time.
+    const std::time_t tt = static_cast<std::time_t>(
+        dc_s - static_cast<std::int64_t>(dream::aica::Rtc::kUnixEpochOffset));
     std::tm tm_buf{};
 #ifdef _WIN32
-    localtime_s(&tm_buf, &tt);
+    gmtime_s(&tm_buf, &tt);
 #else
-    localtime_r(&tt, &tm_buf);
+    gmtime_r(&tt, &tm_buf);
 #endif
     char out[64];
     std::snprintf(out, sizeof out, "%04d-%02d-%02d  %02d:%02d:%02d", tm_buf.tm_year + 1900,

@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <ctime>
 
 #include "dream/runtime/mem/dc_memory.h"
 
@@ -17,6 +18,23 @@ public:
     static constexpr std::uint32_t kSecondsHi = 0x0, kSecondsLo = 0x4, kEnable = 0x8;
     // Seconds between the Dreamcast epoch (1950-01-01) and the Unix epoch (1970-01-01).
     static constexpr std::uint32_t kUnixEpochOffset = (20u * 365u + 5u) * 24u * 60u * 60u;
+
+    // Host local wall-clock time as Dreamcast epoch seconds (real Dreamcast hardware has no
+    // timezone register, matching Flycast's GetRTC_now()).
+    static std::int64_t host_local_seconds() noexcept {
+        const std::time_t now = std::time(nullptr);
+        std::tm lt{};
+#ifdef _WIN32
+        localtime_s(&lt, &now);
+        lt.tm_isdst = 0;
+        const std::int64_t local_unix = static_cast<std::int64_t>(_mkgmtime(&lt));
+#else
+        localtime_r(&now, &lt);
+        lt.tm_isdst = 0;
+        const std::int64_t local_unix = static_cast<std::int64_t>(timegm(&lt));
+#endif
+        return local_unix + static_cast<std::int64_t>(kUnixEpochOffset);
+    }
 
     explicit Rtc(std::uint32_t seconds) noexcept : seconds_(seconds) {}
 
