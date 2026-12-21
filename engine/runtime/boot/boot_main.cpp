@@ -1888,7 +1888,7 @@ void usage(const char* argv0, std::FILE* out) {
         "  --rtc-seed N           fix the console clock so two runs do the same thing\n"
         "  --rtc-offset S         signed seconds offset added to the host clock (ignored with --rtc-seed)\n"
         "  --press B@F[,B@F...]   hold a button for 8 frames from frame F (a b c x y z start\n"
-        "                         up down left right), to get past screens that wait for input\n"
+        "                         up down left right lt rt), to get past screens that wait for input\n"
         "\n"
         "Reporting what happened:\n"
         "  --report FILE          write the end-of-run report to a file as well as stdout\n"
@@ -2602,8 +2602,14 @@ int main(int argc, char** argv) {
         }
     };
     sys.memory.map_mmio(dream::maple::Bus::kBase, dream::maple::Bus::kEnd, &maple);
-    // Scripted controller presses (--press start@120,a@300): each is held for 8 frames.
-    std::vector<std::pair<std::uint64_t, std::uint16_t>> scripted;
+    // Scripted controller presses (--press start@120,a@300,lt@500): each is held for 8 frames.
+    struct ScriptedPress {
+        std::uint64_t start;
+        std::uint16_t bit;
+        std::uint8_t lt;
+        std::uint8_t rt;
+    };
+    std::vector<ScriptedPress> scripted;
     {
         static const struct {
             const char* name;
@@ -2624,9 +2630,17 @@ int main(int argc, char** argv) {
                 continue;
             const std::string name = one.substr(0, at);
             const std::uint64_t frame = std::strtoull(one.c_str() + at + 1, nullptr, 0);
+            if (name == "lt") {
+                scripted.push_back({frame, 0, 0xFFu, 0});
+                continue;
+            }
+            if (name == "rt") {
+                scripted.push_back({frame, 0, 0, 0xFFu});
+                continue;
+            }
             for (const auto& n : kNames)
                 if (name == n.name)
-                    scripted.push_back({frame, n.bit});
+                    scripted.push_back({frame, n.bit, 0, 0});
         }
     }
     sys.spg.on_vblank_out = [&] {
@@ -2634,10 +2648,17 @@ int main(int argc, char** argv) {
         if (!scripted.empty()) {
             const std::uint64_t f = sys.spg.frames();
             std::uint16_t held = 0;
-            for (const auto& [start, bit] : scripted)
-                if (f >= start && f < start + 8)
-                    held |= bit;
+            std::uint8_t lt = 0, rt = 0;
+            for (const auto& s : scripted) {
+                if (f >= s.start && f < s.start + 8) {
+                    held |= s.bit;
+                    lt = std::max(lt, s.lt);
+                    rt = std::max(rt, s.rt);
+                }
+            }
             pad_ptr->state.buttons = static_cast<std::uint16_t>(0xFFFFu & ~held);
+            pad_ptr->state.ltrigger = lt;
+            pad_ptr->state.rtrigger = rt;
         }
         maple.vblank();
     };
@@ -2858,7 +2879,11 @@ int main(int argc, char** argv) {
                     throw StopRun{"the window was closed"};
                 // Scripted presses win while they are held, so --press still works with a window
                 // open.
-                if (scripted.empty() || pad_ptr->state.buttons == 0xFFFFu)
+                const bool scripted_active =
+                    !scripted.empty() &&
+                    (pad_ptr->state.buttons != 0xFFFFu || pad_ptr->state.ltrigger != 0u ||
+                     pad_ptr->state.rtrigger != 0u);
+                if (!scripted_active)
                     live->read_controls(pad_ptr->state, 0);
                 sync_ports(live->window.players());
                 for (unsigned port = 1; port < port_pads.size(); ++port)
