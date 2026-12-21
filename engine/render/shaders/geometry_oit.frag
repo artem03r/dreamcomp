@@ -7,7 +7,7 @@ layout(push_constant) uniform Push {
     vec2 scale;
     vec2 offset;
     int mode;         // bit 0-1 shading, 2 textured, 3 ignore tex alpha, 4 offset, 5 alpha test,
-                      // 6 use alpha, 7-8 fog ctrl, 9 user tile clip mode 3
+                      // 6 use alpha, 7-8 fog ctrl, 9 user tile clip mode 3, 10 depth mode ALWAYS
     float alpha_ref;
     vec4 fog_vert;
     vec4 fog_ram;
@@ -58,7 +58,7 @@ void main() {
     const float frag_depth = log2(1.0 + max(w, -0.999999)) / 34.0;
     const float opaque_depth = texelFetch(u_depth, px, 0).r;
     // Match GREATER_EQUAL with a tiny tolerance for D24_UNORM quantization on coplanar layers.
-    if (frag_depth + 1e-6 < opaque_depth)
+    if ((push.mode & 1024) == 0 && frag_depth + 1e-6 < opaque_depth)
         discard;
 
     vec4 base = v_base / inv_w;

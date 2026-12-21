@@ -48,7 +48,7 @@ vec4 blend_factor(uint instr, vec4 src, vec4 dst, bool is_src) {
     }
 }
 
-const int MAX_FRAGMENTS = 32;
+const int MAX_FRAGMENTS = 64;
 
 void main() {
     const ivec2 px = ivec2(gl_FragCoord.xy);

@@ -1266,8 +1266,10 @@ bool Renderer::ensure_oit_targets(VkExtent2D target) {
 
     const std::uint64_t pixels = static_cast<std::uint64_t>(target.width) * target.height;
     constexpr std::uint64_t kMinNodes = 2ull * 1024ull * 1024ull;
-    constexpr std::uint64_t kMaxNodes = 8ull * 1024ull * 1024ull;
-    const std::uint64_t max_nodes = std::clamp<std::uint64_t>(pixels * 8ull, kMinNodes, kMaxNodes);
+    constexpr std::uint64_t kMinDesiredNodes = 4ull * 1024ull * 1024ull;
+    constexpr std::uint64_t kMaxNodes = 32ull * 1024ull * 1024ull;
+    std::uint64_t max_nodes =
+        std::clamp<std::uint64_t>(pixels * 16ull, kMinDesiredNodes, kMaxNodes);
     const VkBufferUsageFlags ssbo =
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 
@@ -1275,8 +1277,19 @@ bool Renderer::ensure_oit_targets(VkExtent2D target) {
                               VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                               VK_IMAGE_ASPECT_COLOR_BIT) ||
         !ensure_oit_buffer(oit_head_, pixels * sizeof(std::uint32_t), ssbo) ||
-        !ensure_oit_buffer(oit_counter_, 16, ssbo) ||
-        !ensure_oit_buffer(oit_nodes_, max_nodes * 16ull, ssbo)) {
+        !ensure_oit_buffer(oit_counter_, 16, ssbo)) {
+        destroy_oit_targets();
+        return false;
+    }
+    bool nodes_ok = false;
+    while (max_nodes >= kMinNodes) {
+        if (ensure_oit_buffer(oit_nodes_, max_nodes * 16ull, ssbo)) {
+            nodes_ok = true;
+            break;
+        }
+        max_nodes /= 2ull;
+    }
+    if (!nodes_ok) {
         destroy_oit_targets();
         return false;
     }
@@ -1615,6 +1628,8 @@ void Renderer::draw_oit_translucent(VkCommandBuffer cmd, const Frame& frame,
             push.clip[3] = static_cast<float>(r.offset.y) + static_cast<float>(r.extent.height);
         }
         push.mode |= static_cast<std::int32_t>((fog_off ? 2u : (tsp_fog_control(p.tsp) & 3u)) << 7);
+        if (isp_depth_mode(p.isp) == 7u)
+            push.mode |= 1024;
         push.oit_flags = (tsp_src_instr(p.tsp) & 7u) | ((tsp_dst_instr(p.tsp) & 7u) << 3) |
                          (tsp_src_select(p.tsp) << 6) | (tsp_dst_select(p.tsp) << 7) |
                          ((draw_order & 0xFFFFFFu) << 8);
