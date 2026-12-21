@@ -364,8 +364,10 @@ public:
                 args.push_back(std::to_string(std::clamp(g_settings.get_int("scale", 2), 1, 8)));
             }
             if (!has_flag(args, "--vmu")) {
-                const std::string vmu = g_settings.get(
-                    "vmu", (default_config_dir(id) / "vmu_a1.bin").string());
+                const std::filesystem::path vmu_dir = g_settings.file().empty()
+                                                          ? default_config_dir(id)
+                                                          : g_settings.file().parent_path();
+                const std::string vmu = g_settings.get("vmu", (vmu_dir / "vmu_a1.bin").string());
                 // The engine creates a missing card, but not the folder it lives in, which on a
                 // first launch does not exist yet.
                 std::error_code ec;

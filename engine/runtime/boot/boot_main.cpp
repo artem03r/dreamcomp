@@ -354,6 +354,8 @@ struct Live {
             have_prev = false;
         }
         await_render = true;
+        have_frame = false;
+        from_renderer = false;
         std::printf("window: render target now %ux%u (aspect %.3f)\n", w, h,
                     static_cast<double>(render_aspect_));
     }
@@ -579,8 +581,11 @@ struct Live {
         // than a copy of it squeezed back through the guest's pixel format. This is also what makes
         // --scale visible: the window gets the full rendered resolution.
         // Not while a rebuilt target waits for its first render: its image is not drawn yet.
-        from_renderer = described && fb.enabled && rendered_into(fb.address) && !await_render;
-        if (from_renderer) {
+        const bool was_from_renderer = from_renderer;
+        const bool can_render =
+            described && fb.enabled && rendered_into(fb.address) && !await_render;
+        if (can_render) {
+            from_renderer = true;
             shown = fb;
             shown.width = offscreen.width();
             shown.height = offscreen.height();
@@ -588,12 +593,26 @@ struct Live {
         } else if (described && fb.enabled &&
                    dream::render::decode_framebuffer(fb, memory_.vram(),
                                                      dream::mem::DcMemory::kVramSize, pixels)) {
+            from_renderer = false;
             shown = fb;
             have_frame = true;
             ++decoded_frames;
+        } else if (await_render) {
+            from_renderer = false;
+            have_frame = false;
+        } else if (was_from_renderer) {
+            // Display blanked (fb.enabled == false) after a renderer frame: hold the last valid
+            // offscreen frame instead of flipping `from_renderer` to false and reading undersized
+            // CPU `pixels` with offscreen's `shown.width x shown.height`.
+            from_renderer = true;
         }
         if (!have_frame)
             return true;  // nothing displayable yet: the window keeps its cleared background
+        const std::size_t need_px = static_cast<std::size_t>(shown.width) * shown.height;
+        if (!from_renderer && (need_px == 0 || pixels.size() < need_px)) {
+            have_frame = false;
+            return true;
+        }
 
         // The in-between frame goes first, before the real frame's swapchain image is acquired
         // (acquiring twice would wait on a fence the first acquire just reset).
@@ -997,12 +1016,20 @@ struct Live {
             std::fprintf(stderr, "could not read the presented image back\n");
             return;
         }
+        if (!have_frame || shown.width == 0 || shown.height == 0)
+            return;
+        const std::size_t n = static_cast<std::size_t>(shown.width) * shown.height;
+        if (!from_renderer && pixels.size() < n)
+            return;
         FILE* f = std::fopen(name.c_str(), "wb");
         if (!f)
             return;
         std::fprintf(f, "P6\n%u %u\n255\n", shown.width, shown.height);
         const std::uint32_t* src = from_renderer ? offscreen.pixels() : pixels.data();
-        const std::size_t n = static_cast<std::size_t>(shown.width) * shown.height;
+        if (!src) {
+            std::fclose(f);
+            return;
+        }
         for (std::size_t i = 0; i < n; ++i) {
             const std::uint32_t p = src[i];
             const unsigned char rgb[3] = {static_cast<unsigned char>(p),
