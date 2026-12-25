@@ -38,6 +38,7 @@ struct PortInfo {
     bool vertical_camera_option = false;  // true to expose opt-in vertical look toggle (default off)
     bool camera_zoom = false;     // true when the port supports live Camera zoom presets (V / R3)
     bool unlock_all_characters = false;  // true when the port supports non-destructive roster unlock
+    bool outline_thickness_option = false;  // true to expose live cel-outline thickness (1x/2x/3x) in Graphics
     const char* default_fps = "auto";  // default "fps" setting ("auto", "120", or "60")
 
     // Widescreen. Called every vblank on the guest thread with the target aspect ratio (4/3 means

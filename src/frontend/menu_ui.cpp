@@ -1146,6 +1146,16 @@ std::string MenuUi::tab_graphics() {
                        "Expanded aspect ratio.",
                        true, {wide, wide});
     }
+    if (cfg_.port && cfg_.port->outline_thickness_option) {
+        const std::string raw = draft_.get("outline_thickness", "1");
+        const std::string val = (raw == "2" || raw == "3") ? raw : "1";
+        s += row_radio("outline_thickness", "Outline thickness",
+                       {{"1", "1x (Stock)"}, {"2", "2x"}, {"3", "3x"}}, val,
+                       "Adjusts cel-shaded character ink outline extrusion.<br/><br/>"
+                       "<b>1x (Stock)</b> keeps the console's original outline width.<br/>"
+                       "<b>2x</b> / <b>3x</b> thicken outlines for high internal resolutions.",
+                       true);
+    }
     return s;
 }
 
@@ -1445,6 +1455,10 @@ void MenuUi::adjust(const std::string& key, int step) {
         draft_.set("camera_zoom",
                    cycle({{"close", ""}, {"default", ""}, {"far", ""}, {"wide", ""}},
                          draft_.get("camera_zoom", "default"), step));
+    } else if (key == "outline_thickness") {
+        draft_.set("outline_thickness",
+                   cycle({{"1", ""}, {"2", ""}, {"3", ""}},
+                         draft_.get("outline_thickness", "1"), step));
     } else if (key == "mic_gain") {
         const int v = std::clamp(draft_.get_int(key, 100) + step * 10, 0, 200);
         draft_.set(key, std::to_string(v));

@@ -318,7 +318,7 @@ public:
                  key == "fullscreen" || key == "scale" || key == "rumble" || key == "mods" || key == "volume" || key == "clip" ||
                  key == "fps" || key == "frame_timing" || key == "latency" || key == "invert_y" ||
                  key == "vertical_camera" || key == "camera_zoom" ||
-                 key == "unlock_all_characters" ||
+                 key == "unlock_all_characters" || key == "outline_thickness" ||
                  key == "mic_device" || key == "mic_gain" || key == "mic_mode" ||
                  key == "mic_muted" || key == "mic_ptt_key" || key == "rtc_offset_seconds"))
                 g_settings.set(key, kv.substr(eq + 1));
