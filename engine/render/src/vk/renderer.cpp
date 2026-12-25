@@ -1265,11 +1265,21 @@ bool Renderer::ensure_oit_targets(VkExtent2D target) {
     destroy_oit_targets();
 
     const std::uint64_t pixels = static_cast<std::uint64_t>(target.width) * target.height;
+    VkPhysicalDeviceProperties props{};
+    vkGetPhysicalDeviceProperties(ctx_->physical_device(), &props);
+    const std::uint64_t hw_max_nodes =
+        static_cast<std::uint64_t>(props.limits.maxStorageBufferRange) / 16ull;
     constexpr std::uint64_t kMinNodes = 2ull * 1024ull * 1024ull;
     constexpr std::uint64_t kMinDesiredNodes = 4ull * 1024ull * 1024ull;
-    constexpr std::uint64_t kMaxNodes = 32ull * 1024ull * 1024ull;
+    constexpr std::uint64_t kMaxNodes = 128ull * 1024ull * 1024ull;
+    const std::uint64_t cap_nodes = std::min(kMaxNodes, hw_max_nodes);
+    if (cap_nodes == 0) {
+        destroy_oit_targets();
+        return false;
+    }
+    const std::uint64_t min_nodes = std::min(kMinNodes, cap_nodes);
     std::uint64_t max_nodes =
-        std::clamp<std::uint64_t>(pixels * 16ull, kMinDesiredNodes, kMaxNodes);
+        std::clamp<std::uint64_t>(pixels * 16ull, std::min(kMinDesiredNodes, cap_nodes), cap_nodes);
     const VkBufferUsageFlags ssbo =
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 
@@ -1282,7 +1292,7 @@ bool Renderer::ensure_oit_targets(VkExtent2D target) {
         return false;
     }
     bool nodes_ok = false;
-    while (max_nodes >= kMinNodes) {
+    while (max_nodes >= min_nodes) {
         if (ensure_oit_buffer(oit_nodes_, max_nodes * 16ull, ssbo)) {
             nodes_ok = true;
             break;
