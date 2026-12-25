@@ -14,6 +14,9 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
 
 namespace dream {
 class System;
@@ -39,6 +42,7 @@ struct PortInfo {
     bool camera_zoom = false;     // true when the port supports live Camera zoom presets (V / R3)
     bool unlock_all_characters = false;  // true when the port supports non-destructive roster unlock
     bool outline_thickness_option = false;  // true to expose live cel-outline thickness (1x/2x/3x) in Graphics
+    bool language_option = false;  // true to expose Language (English / Japanese) selector in General
     const char* default_fps = "auto";  // default "fps" setting ("auto", "120", or "60")
 
     // Widescreen. Called every vblank on the guest thread with the target aspect ratio (4/3 means
@@ -93,6 +97,11 @@ struct PortInfo {
     void (*on_vblank)(dream::System& sys, Settings& settings) = nullptr;
     // Once, before the first guest instruction.
     void (*on_start)(dream::System& sys, Settings& settings) = nullptr;
+    // After settings load, launcher UI, --set overrides, and default --mod/--texture-pack/--disc
+    // resolution, letting a port append built-in language/translation overlays without touching core.
+    void (*on_adjust_args)(std::vector<std::string>& args, Settings& settings,
+                           const std::filesystem::path& config_dir,
+                           const std::filesystem::path& exe_dir) = nullptr;
 };
 
 const PortInfo* port();

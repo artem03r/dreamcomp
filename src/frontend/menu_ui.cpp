@@ -704,6 +704,20 @@ std::string MenuUi::tab_general() {
                        "real VMU progression.",
                        true);
     }
+    if (cfg_.port && cfg_.port->language_option) {
+        const std::string cur = draft_.get("language", "en");
+        const std::string norm =
+            (cur == "jp" || cur == "ja" || cur == "japanese") ? "jp" : "en";
+        s += row_radio("language", "Language",
+                       {{"en", "English"}, {"jp", "Japanese (Original)"}},
+                       norm,
+                       "<b>English</b> applies the built-in clean-room English translation "
+                       "(menus, UI plates, and text).<br/><br/>"
+                       "<b>Japanese (Original)</b> uses the untouched original Japanese text and "
+                       "UI from your disc.<br/><br/>Custom packs in <b>mods/</b> or "
+                       "<b>textures/</b> always take priority. Takes effect on next start.",
+                       false);
+    }
     s += row_radio("fps", "Frame rate", {{"auto", "Auto"}, {"120", "120"}, {"60", "60"}},
                    draft_.get("fps", (cfg_.port && cfg_.port->default_fps) ? cfg_.port->default_fps : "auto"),
                    "<b>Auto</b> blends an in-between frame between the game's frames on displays "
@@ -1459,6 +1473,11 @@ void MenuUi::adjust(const std::string& key, int step) {
         draft_.set("outline_thickness",
                    cycle({{"1", ""}, {"2", ""}, {"3", ""}},
                          draft_.get("outline_thickness", "1"), step));
+    } else if (key == "language") {
+        const std::string cur = draft_.get("language", "en");
+        const std::string norm =
+            (cur == "jp" || cur == "ja" || cur == "japanese") ? "jp" : "en";
+        draft_.set("language", cycle({{"en", ""}, {"jp", ""}}, norm, step));
     } else if (key == "mic_gain") {
         const int v = std::clamp(draft_.get_int(key, 100) + step * 10, 0, 200);
         draft_.set(key, std::to_string(v));

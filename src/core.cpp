@@ -319,6 +319,7 @@ public:
                  key == "fps" || key == "frame_timing" || key == "latency" || key == "invert_y" ||
                  key == "vertical_camera" || key == "camera_zoom" ||
                  key == "unlock_all_characters" || key == "outline_thickness" ||
+                 key == "language" ||
                  key == "mic_device" || key == "mic_gain" || key == "mic_mode" ||
                  key == "mic_muted" || key == "mic_ptt_key" || key == "rtc_offset_seconds"))
                 g_settings.set(key, kv.substr(eq + 1));
@@ -410,6 +411,12 @@ public:
                 args.push_back("--vmu");
                 args.push_back(vmu);
             }
+        }
+        if (g_port && g_port->on_adjust_args) {
+            const std::filesystem::path cfg_dir = g_settings.file().empty()
+                                                      ? default_config_dir(id)
+                                                      : g_settings.file().parent_path();
+            g_port->on_adjust_args(args, g_settings, cfg_dir, exe_dir(args[0]));
         }
     }
 
