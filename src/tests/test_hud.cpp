@@ -295,6 +295,38 @@ int main(int argc, char** argv) {
         CHECK(near(left_x(f, 1), 80.0f));
     }
 
+    // clip_rects: opt-in remapping of sub-screen TA user tile clip rectangles around 4:3 centre.
+    {
+        PortInfo::HudRule pr;
+        pr.enabled = true;
+        pr.clip_rects = true;
+        dream::render::Frame f;
+        sprite(f, 0, 0, 128, 128, 1.0f, 0, 4);    // sub-screen tile_clip=2 (0..128)
+        f.lists[4][0].tile_clip = 2u;
+        f.lists[4][0].clip_x0 = 0;
+        f.lists[4][0].clip_x1 = 128;
+        sprite(f, 0, 0, 640, 480, 1.0f, 0, 4);    // full-screen tile_clip=2 (0..640)
+        f.lists[4][1].tile_clip = 2u;
+        f.lists[4][1].clip_x0 = 0;
+        f.lists[4][1].clip_x1 = 640;
+        sprite(f, 0, 0, 128, 128, 1.0f, 0, 4);    // mode 0 untouched
+        f.lists[4][2].tile_clip = 0u;
+        f.lists[4][2].clip_x0 = 0;
+        f.lists[4][2].clip_x1 = 128;
+        hud::Overrides none;
+        hud::Stats st;
+        hud::correct(f, pr, aspect, false, true, none, nullptr, st);
+        CHECK(f.lists[4][0].clip_x0 == 80 && f.lists[4][0].clip_x1 == 176);
+        CHECK(f.lists[4][1].clip_x0 == 0 && f.lists[4][1].clip_x1 == 640);
+        CHECK(f.lists[4][2].clip_x0 == 0 && f.lists[4][2].clip_x1 == 128);
+
+        pr.clip_rects = false;
+        f.lists[4][0].clip_x0 = 0;
+        f.lists[4][0].clip_x1 = 128;
+        hud::correct(f, pr, aspect, false, true, none, nullptr, st);
+        CHECK(f.lists[4][0].clip_x0 == 0 && f.lists[4][0].clip_x1 == 128);
+    }
+
     if (g_fail)
         std::fprintf(stderr, "%d check(s) failed\n", g_fail);
     else

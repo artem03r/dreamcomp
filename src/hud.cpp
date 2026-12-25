@@ -400,6 +400,21 @@ void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float a
         pc.tcws.push_back(texture_word(p));
         snapshot->pieces.push_back(std::move(pc));
     }
+    if (apply && rule.clip_rects) {
+        for (auto& list : frame.lists) {
+            for (auto& p : list) {
+                const std::uint32_t tc = p.tile_clip & 3u;
+                if ((tc == 2u || tc == 3u) && (p.clip_x0 > 0u || p.clip_x1 < 640u)) {
+                    const auto remap = [&](std::uint16_t x) -> std::uint16_t {
+                        const float sx = 320.0f + (static_cast<float>(x) - 320.0f) * k;
+                        return static_cast<std::uint16_t>(std::clamp(std::lround(sx), 0L, 640L));
+                    };
+                    p.clip_x0 = remap(p.clip_x0);
+                    p.clip_x1 = remap(p.clip_x1);
+                }
+            }
+        }
+    }
     if (snapshot) {
         for (auto& [m, b] : stretched) {
             (void)m;

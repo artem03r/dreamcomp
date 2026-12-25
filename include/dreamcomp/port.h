@@ -86,6 +86,10 @@ struct PortInfo {
         // saved hud_layout, and the Graphics tab hides the Expanded HUD layout toggle. Use for
         // titles that layer 2D sprites over 3D-projected UI panels.
         bool allow_edges = true;
+        // When true, sub-screen TA user tile clip rectangles (tile_clip mode 2/3 with horizontal
+        // bounds narrower than 0..640, e.g. scissored 3D minimaps) are squeezed around the 4:3
+        // centre alongside anamorphic projection and centred HUD sprites.
+        bool clip_rects = false;
     };
     HudRule hud;
 
