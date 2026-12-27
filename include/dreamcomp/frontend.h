@@ -16,6 +16,9 @@ namespace dreamcomp {
 
 class Settings;
 struct PortInfo;
+namespace ra {
+struct Toast;
+}
 
 // The port's own version, shown in the launcher. dreamcomp_add_port() generates a source file that
 // calls this from a static initialiser with the port project's VERSION. Defined in core.cpp.
@@ -88,6 +91,8 @@ public:
 
     bool on_event(const void* sdl_event);  // true: the overlay used it (host_ext.h)
     bool is_open() const;
+    bool is_visible() const;
+    void push_toast(const ra::Toast& toast);
     void draw(std::uint32_t* rgba, unsigned w, unsigned h, unsigned view_w, unsigned view_h);
     // The menu rendered at the window's own size (premultiplied RGBA), for the engine to blend
     // over the game on the GPU. `changed`: it was redrawn since the last call. Null while closed

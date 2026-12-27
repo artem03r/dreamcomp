@@ -29,7 +29,7 @@ include(cmake/DreamcompPort.cmake)
 
 # The dreamcomp layer linked into every port executable. An OBJECT library, because its
 # extensions register themselves from static constructors that a static library would drop.
-add_library(dreamcomp_core OBJECT src/core.cpp src/settings.cpp src/hud.cpp src/sharp2d.cpp)
+add_library(dreamcomp_core OBJECT src/core.cpp src/settings.cpp src/hud.cpp src/sharp2d.cpp src/retroachievements.cpp)
 target_include_directories(dreamcomp_core PUBLIC ${DREAMCOMP_ROOT}/include)
 target_link_libraries(dreamcomp_core PUBLIC dream::runtime dream::render)
 target_compile_features(dreamcomp_core PUBLIC cxx_std_20)
@@ -37,6 +37,14 @@ target_compile_definitions(dreamcomp_core PRIVATE DREAMCOMP_VERSION="${PROJECT_V
 if(TARGET dream_render_vk)
   target_link_libraries(dreamcomp_core PUBLIC dream::render_vk)
   target_compile_definitions(dreamcomp_core PRIVATE DREAM_WITH_RENDERER)
+endif()
+
+# Casual-mode RetroAchievements (opt-in off by default at runtime; zero network traffic when off).
+option(DREAMCOMP_RETROACHIEVEMENTS "Build casual-mode RetroAchievements support" ON)
+if(DREAMCOMP_RETROACHIEVEMENTS)
+  include(cmake/DreamcompRetroAchievements.cmake)
+  target_link_libraries(dreamcomp_core PUBLIC rl_achievements)
+  target_compile_definitions(dreamcomp_core PUBLIC DREAMCOMP_WITH_RA)
 endif()
 
 # The launcher window players see before the game (docs/FRONTEND.md). Needs SDL3; a headless
@@ -70,4 +78,18 @@ if(TARGET dream_render)
   target_include_directories(dreamcomp_hud_tests PRIVATE ${DREAMCOMP_ROOT}/include)
   target_link_libraries(dreamcomp_hud_tests PRIVATE dream::render)
   target_compile_features(dreamcomp_hud_tests PRIVATE cxx_std_20)
+endif()
+
+# RetroAchievements hashing, memory mapping bounds, and disabled fast-path tests (not part of `all`):
+#   cmake --build <build> --target dreamcomp_ra_tests
+add_executable(dreamcomp_ra_tests EXCLUDE_FROM_ALL
+  src/tests/test_retroachievements.cpp
+  src/retroachievements.cpp
+  src/settings.cpp)
+target_include_directories(dreamcomp_ra_tests PRIVATE ${DREAMCOMP_ROOT}/include)
+target_link_libraries(dreamcomp_ra_tests PRIVATE dream::runtime)
+target_compile_features(dreamcomp_ra_tests PRIVATE cxx_std_20)
+if(DREAMCOMP_RETROACHIEVEMENTS AND TARGET rl_achievements)
+  target_link_libraries(dreamcomp_ra_tests PRIVATE rl_achievements)
+  target_compile_definitions(dreamcomp_ra_tests PRIVATE DREAMCOMP_WITH_RA)
 endif()

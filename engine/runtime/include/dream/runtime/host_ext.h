@@ -65,6 +65,9 @@ public:
         return false;
     }
     virtual bool overlay_open() { return false; }
+    // dreamcomp: true whenever the overlay layer has pixels to show (full menu or passive toast).
+    // Input blocking, interpolation pause, and the mic badge continue to use overlay_open().
+    virtual bool overlay_visible() { return overlay_open(); }
     // dreamcomp: true holds the guest at its next vblank until it turns false again -- the clock,
     // sound and game logic stop. Meanwhile the last display list is drawn again every pass (so
     // on_frame() changes show on the still picture), the window keeps presenting, and

@@ -97,6 +97,8 @@ public:
     std::string focus_id() const;
     Rml::Element* element(const std::string& id) const;
     bool capturing() const noexcept { return capture_.active || ptt_capture_; }
+    bool text_input_focused() const;
+    bool wants_text_input() const { return panel_ && text_input_focused(); }
     void draft_set(const std::string& key, const std::string& value) { draft_.set(key, value); }
     static bool script_event(const std::string& name, SDL_Event& out);
 
@@ -109,7 +111,8 @@ private:
     };
     std::string title() const;
     bool show_mods() const;
-    int tab_count() const;
+    std::vector<int> visible_tabs() const;
+    void step_tab(int delta);
     void rebuild();
     std::string page_launcher() const;
     std::string page_panel();
@@ -119,6 +122,10 @@ private:
     std::string tab_graphics();
     std::string tab_sound();
     std::string tab_mods();
+    std::string tab_achievements();
+    void clear_ra_password();
+    void sync_ra_inputs_from_dom();
+    std::string ra_status_digest() const;
     std::string row_cycle(const std::string& key, const std::string& name, const std::string& value,
                           const std::string& help, bool live);
     // RecompFrontend's option row: the name, then every choice in a row; the selected one white
@@ -220,6 +227,10 @@ private:
 
     std::string toast_;
     std::uint64_t toast_until_ = 0;
+    std::string ra_user_;
+    std::string ra_pass_;
+    std::string ra_digest_;
+    std::uint64_t last_ra_poll_ms_ = 0;
     std::string last_focus_, want_focus_;
     bool dirty_ = true, redraw_ = true, focus_first_ = true;
 };

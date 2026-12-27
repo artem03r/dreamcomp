@@ -30,6 +30,7 @@
 #include "dream/runtime/host_ext.h"
 #include "dreamcomp/frontend.h"
 #include "dreamcomp/port.h"
+#include "dreamcomp/retroachievements.h"
 #include "dreamcomp/settings.h"
 #include "frontend_common.h"
 #include "hud_editor.h"
@@ -125,10 +126,17 @@ struct Overlay::Impl {
     bool shot_pending = false;
     std::string pending_shot;
     std::atomic<bool> open{false};
+    std::atomic<bool> toast_active{false};
+    std::atomic<bool> zoom_cycle_pending{false};  // V / R3 pressed while overlay closed
     bool icon_set = false;  // the port's icon put on the game window (first event naming it)
     std::atomic<bool> hud_mode{false};  // the HUD editor (F2/F3) rather than the menu
     std::atomic<bool> hud_list{false};  // opened with F3: the list of elements with dropdowns
-    std::atomic<bool> zoom_cycle_pending{false};  // V / R3 pressed while overlay closed
+    SDL_Window* game_window = nullptr;
+    bool text_input_active = false;
+    bool toast_dirty = false;
+    ra::Toast pending_toast;
+    bool has_pending_toast = false;
+    std::uint64_t toast_until_ms = 0;
 
     // ---- game thread only ------------------------------------------------------------------------
     Image shown;
@@ -196,13 +204,73 @@ struct Overlay::Impl {
         for (auto& f : todo) f();
     }
 
+    static std::string esc_html(const std::string& s) {
+        std::string out;
+        out.reserve(s.size());
+        for (char c : s) {
+            switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            default: out += c;
+            }
+        }
+        return out;
+    }
+
+    static void SDLCALL apply_text_input_main(void* ud) {
+        auto* self = static_cast<Impl*>(ud);
+        if (!self->game_window)
+            return;
+        if (self->text_input_active)
+            SDL_StartTextInput(self->game_window);
+        else
+            SDL_StopTextInput(self->game_window);
+    }
+
+    void sync_text_input(bool want) {
+        if (want == text_input_active || !game_window)
+            return;
+        text_input_active = want;
+        SDL_RunOnMainThread(apply_text_input_main, this, false);
+    }
+
+    void update_toast_host(bool show_toast, const ra::Toast& t) {
+        if (!context)
+            return;
+        Rml::ElementDocument* doc = context->GetDocument(0);
+        if (!doc)
+            return;
+        Rml::Element* host = doc->GetElementById("ra-toast-host");
+        if (!host)
+            return;
+        if (!show_toast) {
+            host->SetInnerRML("");
+            if (!open.load())
+                doc->Hide();
+            return;
+        }
+        std::string html = "<div class=\"ra-toast\"><div class=\"ra-toast-top\">"
+                           "<span class=\"ra-toast-kicker\">" +
+                           esc_html(t.kicker) + "</span>";
+        if (t.points > 0)
+            html += "<span class=\"ra-toast-pts\">" + std::to_string(t.points) + " PTS</span>";
+        html += "</div><div class=\"ra-toast-title\">" + esc_html(t.title) +
+                "</div><div class=\"ra-toast-desc\">" + esc_html(t.text) + "</div></div>";
+        host->SetInnerRML(html);
+        doc->SetClass("toast-only", !open.load());
+        doc->Show(Rml::ModalFlag::None, Rml::FocusFlag::None);
+    }
+
     // ---- worker ----------------------------------------------------------------------------------
     void run() {
         std::unique_lock<std::mutex> lock(q);
         while (!stop) {
             // Awake often while there is something to animate or a script to step; otherwise
             // only when the game thread has news.
-            const bool busy = open.load() || (!script.empty() && !script_started) || script_started;
+            const bool busy = open.load() || toast_active.load() ||
+                              (!script.empty() && !script_started) || script_started;
             if (busy)
                 cv.wait_for(lock, std::chrono::milliseconds(15));
             else
@@ -233,31 +301,69 @@ struct Overlay::Impl {
                         static_cast<unsigned long long>(frame));
         }
         step_script();
-        if (!open.load() || !ready || failed)
-            return;
-        for (const SDL_Event& ev : evs) {
-            const unsigned wid = ev.type == SDL_EVENT_MOUSE_MOTION ? ev.motion.windowID : 0;
-            auto mouse = [this, wid](float x, float y, float& cx, float& cy) {
-                return map(x, y, wid, cx, cy);
-            };
-            if (hud_mode.load()) {
-                if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.key == SDLK_F3 && !ev.key.repeat)
-                    close();
-                else
-                    hud->handle(ev, mouse);
-            } else if (ev.type == SDL_EVENT_KEY_DOWN &&
-                       (ev.key.key == SDLK_F2 || ev.key.key == SDLK_F3) && !ev.key.repeat &&
-                       !(ui && ui->capturing())) {
-                open_hud(ev.key.key == SDLK_F3);  // from the menu straight to the HUD editor
-            } else if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.key == SDLK_F1 && !ev.key.repeat &&
-                       !(ui && ui->capturing())) {
-                close();  // F1 toggles the Options Menu closed when not capturing a binding
-            } else if (ui->handle(ev, mouse)) {
-                need_render = true;
+
+        bool got_toast = false;
+        ra::Toast t_copy;
+        {
+            std::lock_guard<std::mutex> lock(q);
+            if (has_pending_toast) {
+                t_copy = pending_toast;
+                has_pending_toast = false;
+                got_toast = true;
             }
-            if (!open.load())
-                return;  // closed by this event
         }
+        if (got_toast) {
+            if (!init()) {
+                toast_active = false;
+                return;
+            }
+            toast_until_ms = SDL_GetTicks() + std::max<std::uint32_t>(1000, t_copy.duration_ms);
+            toast_active = true;
+            toast_dirty = true;
+            update_toast_host(true, t_copy);
+            need_render = true;
+            laid_out = DrawMode{};
+        }
+        if (toast_active.load() && SDL_GetTicks() >= toast_until_ms) {
+            toast_active = false;
+            update_toast_host(false, ra::Toast{});
+            need_render = true;
+        }
+
+        if ((!open.load() && !toast_active.load()) || !ready || failed) {
+            sync_text_input(false);
+            return;
+        }
+        if (open.load()) {
+            for (const SDL_Event& ev : evs) {
+                const unsigned wid = ev.type == SDL_EVENT_MOUSE_MOTION ? ev.motion.windowID : 0;
+                auto mouse = [this, wid](float x, float y, float& cx, float& cy) {
+                    return map(x, y, wid, cx, cy);
+                };
+                if (hud_mode.load()) {
+                    if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.key == SDLK_F3 && !ev.key.repeat)
+                        close();
+                    else
+                        hud->handle(ev, mouse);
+                } else if (ev.type == SDL_EVENT_KEY_DOWN &&
+                           (ev.key.key == SDLK_F2 || ev.key.key == SDLK_F3) && !ev.key.repeat &&
+                           !(ui && ui->capturing())) {
+                    open_hud(ev.key.key == SDLK_F3);  // from the menu straight to the HUD editor
+                } else if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.key == SDLK_F1 && !ev.key.repeat &&
+                           !(ui && ui->capturing())) {
+                    close();  // F1 toggles the Options Menu closed when not capturing a binding
+                } else if (ui->handle(ev, mouse)) {
+                    need_render = true;
+                }
+                if (!open.load())
+                    break;  // closed by this event
+            }
+            sync_text_input(!hud_mode.load() && ui && ui->wants_text_input());
+        } else {
+            sync_text_input(false);
+        }
+        if (!open.load() && !toast_active.load())
+            return;
         if (mode.w == 0 || mode.h == 0)
             return;
         if (mode != laid_out) {
@@ -268,13 +374,16 @@ struct Overlay::Impl {
             laid_out = mode;
             need_render = true;
         }
-        bool redraw = need_render;
-        if (hud_mode.load()) {
-            hud->tick();
-            redraw |= hud->take_redraw();
-        } else {
-            ui->tick();
-            redraw |= ui->take_redraw();
+        bool redraw = need_render || toast_dirty;
+        toast_dirty = false;
+        if (open.load()) {
+            if (hud_mode.load()) {
+                hud->tick();
+                redraw |= hud->take_redraw();
+            } else {
+                ui->tick();
+                redraw |= ui->take_redraw();
+            }
         }
         if (!redraw)
             return;
@@ -403,12 +512,18 @@ struct Overlay::Impl {
         }
         need_render = true;
         laid_out = DrawMode{};
+        if (context) {
+            if (Rml::ElementDocument* doc = context->GetDocument(0))
+                doc->SetClass("toast-only", false);
+        }
+        ui->set_visible(true);
         ui->refresh_pads();
         ui->open_panel();  // the last tab used
         std::printf("overlay: open\n");
     }
 
     void close() {
+        sync_text_input(false);
         if (hud_mode.exchange(false) && hud) {
             hud->hide();
             if (ui)
@@ -416,6 +531,14 @@ struct Overlay::Impl {
         }
         if (!open.exchange(false))
             return;
+        if (toast_active.load()) {
+            if (context) {
+                if (Rml::ElementDocument* doc = context->GetDocument(0))
+                    doc->SetClass("toast-only", true);
+            }
+        } else if (ui) {
+            ui->set_visible(false);
+        }
         std::printf("overlay: closed\n");
     }
 
@@ -606,6 +729,7 @@ struct Overlay::Impl {
         // sees it, on the thread that polls it.
         if (!icon_set) {
             if (SDL_Window* w = SDL_GetWindowFromEvent(&ev)) {
+                game_window = w;
                 apply_port_icon(w);
                 icon_set = true;
             }
@@ -695,10 +819,20 @@ struct Overlay::Impl {
         return got;
     }
 
+    void push_toast(const ra::Toast& t) {
+        {
+            std::lock_guard<std::mutex> lock(q);
+            pending_toast = t;
+            has_pending_toast = true;
+        }
+        toast_active = true;
+        cv.notify_one();
+    }
+
     const std::uint32_t* render_window(unsigned vw, unsigned vh, bool& changed) {
         changed = false;
         run_guest_actions();
-        if (!open.load() || vw == 0 || vh == 0)
+        if ((!open.load() && !toast_active.load()) || vw == 0 || vh == 0)
             return nullptr;
         {
             std::lock_guard<std::mutex> lock(q);
@@ -714,7 +848,7 @@ struct Overlay::Impl {
 
     void draw(std::uint32_t* px, unsigned w, unsigned h, unsigned vw, unsigned vh) {
         run_guest_actions();
-        if (!open.load() || !px || w == 0 || h == 0)
+        if ((!open.load() && !toast_active.load()) || !px || w == 0 || h == 0)
             return;
         const DrawMode mode{w, h, vw, vh, true};
         take_image(mode);
@@ -773,6 +907,8 @@ bool Overlay::on_event(const void* sdl_event) {
     return impl_->on_event(*static_cast<const SDL_Event*>(sdl_event));
 }
 bool Overlay::is_open() const { return impl_->open.load(); }
+bool Overlay::is_visible() const { return impl_->open.load() || impl_->toast_active.load(); }
+void Overlay::push_toast(const ra::Toast& toast) { impl_->push_toast(toast); }
 void Overlay::draw(std::uint32_t* rgba, unsigned w, unsigned h, unsigned view_w, unsigned view_h) {
     impl_->draw(rgba, w, h, view_w, view_h);
 }

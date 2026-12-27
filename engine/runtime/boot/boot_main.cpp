@@ -766,6 +766,7 @@ struct Live {
         // The in-between frame goes first, before the real frame's swapchain image is acquired
         // (acquiring twice would wait on a fence the first acquire just reset).
         const bool overlay_up = overlay_open();
+        const bool overlay_vis = overlay_up || overlay_visible();
         // An open overlay owns the keyboard and pads; the game keeps running with them released.
         window.set_game_input_blocked(overlay_up);
         if (interpolate && interp_ready && from_renderer && !offscreen.readback && !show_fps &&
@@ -816,10 +817,10 @@ struct Live {
         // so it does not force the frame back to the CPU.
         const std::uint32_t* overlay_px = nullptr;
         bool overlay_changed = false;
-        if (overlay_up) {
+        if (overlay_vis) {
             const VkExtent2D ext = window.extent();
             for (auto* e : overlays)
-                if (e->overlay_open() &&
+                if (e->overlay_visible() &&
                     (overlay_px = e->overlay_image(ext.width, ext.height, overlay_changed)))
                     break;
             if (overlay_px && (overlay_changed || overlay_w != ext.width ||
@@ -829,7 +830,7 @@ struct Live {
                 overlay_dirty = true;
             }
         }
-        const bool cpu_overlay = overlay_up && !overlay_px;
+        const bool cpu_overlay = overlay_vis && !overlay_px;
         const bool direct =
             from_renderer && !offscreen.readback && !show_fps && !menu.is_open() && !cpu_overlay;
         const std::uint32_t* source =
@@ -850,7 +851,7 @@ struct Live {
             if (show_fps)
                 draw_counter(px, shown.width, shown.height);
             for (auto* e : overlays)
-                if (e->overlay_open())
+                if (e->overlay_visible())
                     e->draw_overlay(px, shown.width, shown.height, window.extent().width,
                                     window.extent().height);
             if (menu.is_open())
@@ -1396,6 +1397,12 @@ struct Live {
     bool overlay_open() const {
         for (auto* e : overlays)
             if (e->overlay_open())
+                return true;
+        return false;
+    }
+    bool overlay_visible() const {
+        for (auto* e : overlays)
+            if (e->overlay_visible())
                 return true;
         return false;
     }

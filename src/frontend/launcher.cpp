@@ -17,6 +17,7 @@
 #include "RmlUi_Renderer_SDL.h"
 #include "dream/render/png.h"
 #include "dreamcomp/port.h"
+#include "dreamcomp/retroachievements.h"
 #include "dreamcomp/settings.h"
 #include "frontend_common.h"
 #include "menu_ui.h"
@@ -130,6 +131,9 @@ public:
             outcome_ = Outcome::Quit;
             done_ = true;
         };
+        host.applied = [this] {
+            ra::set_enabled(ctx_.settings->get_bool("retroachievements", false));
+        };
         ui_ = std::make_unique<MenuUi>(cfg, Mode::Pregame, host);
         if (!ui_->load(context_, error))
             return false;
@@ -143,6 +147,10 @@ public:
             // RmlUi releases its textures through the render interface: renderer still alive.
             Rml::Shutdown();
             rml_ = false;
+        }
+        if (text_input_active_ && window_) {
+            SDL_StopTextInput(window_);
+            text_input_active_ = false;
         }
         render_.reset();
         system_.reset();
@@ -298,7 +306,16 @@ public:
             }
             if (got)
                 ui_->disc_picked(picked);
+            ra::on_idle();
             ui_->tick();
+            const bool want_text = ui_->wants_text_input();
+            if (want_text != text_input_active_ && window_) {
+                if (want_text)
+                    SDL_StartTextInput(window_);
+                else
+                    SDL_StopTextInput(window_);
+                text_input_active_ = want_text;
+            }
             if (!done_ && !(ui_->dirty()))
                 scripted_input();
             draw();
@@ -402,6 +419,7 @@ private:
     SDL_Window* window_ = nullptr;
     SDL_Renderer* renderer_ = nullptr;
     bool video_ = false, gamepad_ = false, rml_ = false;
+    bool text_input_active_ = false;
     std::unique_ptr<Utf8FileInterface> files_;
     std::unique_ptr<SystemInterface> system_;
     std::unique_ptr<RenderInterface_SDL> render_;

@@ -1,5 +1,6 @@
 #include "menu_ui.h"
 
+#include <RmlUi/Core/Elements/ElementFormControlInput.h>
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -17,6 +18,7 @@
 #include "dream/runtime/aica/rtc.h"
 #include "dream/runtime/host_ext.h"
 #include "dreamcomp/port.h"
+#include "dreamcomp/retroachievements.h"
 #include "dreamcomp/settings.h"
 
 namespace dreamcomp::frontend {
@@ -27,8 +29,11 @@ constexpr const char* kTabs[][2] = {{"general", "General"},
                                     {"controls", "Controls"},
                                     {"graphics", "Graphics"},
                                     {"sound", "Sound"},
-                                    {"mods", "Mods"}};
-constexpr int kTabCount = 5;
+                                    {"mods", "Mods"},
+                                    {"achievements", "Achievements"}};
+constexpr int kTabCount = 6;
+constexpr int kTabMods = 4;
+constexpr int kTabAchievements = 5;
 
 // PromptFont code points, the same table RecompFrontend uses (recompinput/src/input_types.cpp):
 // Xbox-style face buttons, whatever the pad.
@@ -276,7 +281,9 @@ const char* kAboutText =
     "was built from.<br/><br/>dreamcomp by Daniel Gomes Vieira. dream-recomp engine by phobos665, "
     "with portions of Flycast (flyinghead and contributors). Licensed under the GNU General Public "
     "License v2.0.<br/><br/>Interface: RmlUi (MIT), FreeType (FTL / GPL-2.0), SDL3 (zlib). Fonts: "
-    "Inter and PromptFont (SIL Open Font License 1.1).<br/><br/>Press Select to open the read-me.";
+    "Inter and PromptFont (SIL Open Font License 1.1).<br/><br/>Powered by RetroAchievements "
+    "(retroachievements.org) — optional casual-mode achievements via RecompAchievements / "
+    "rcheevos.<br/><br/>Press Select to open the read-me.";
 
 }  // namespace
 
@@ -297,6 +304,7 @@ MenuUi::MenuUi(const UiConfig& cfg, Mode mode, UiHost host)
 }
 
 MenuUi::~MenuUi() {
+    clear_ra_password();
     if (verifying_ && verify_.valid())
         verify_.wait();
     // The document outlives this listener (RmlUi frees it at Shutdown): detach first.
@@ -370,7 +378,32 @@ std::string MenuUi::screen_name() const {
 
 bool MenuUi::show_mods() const { return !cfg_.port || cfg_.port->show_mods; }
 
-int MenuUi::tab_count() const { return show_mods() ? kTabCount : (kTabCount - 1); }
+std::vector<int> MenuUi::visible_tabs() const {
+    std::vector<int> out;
+    out.reserve(kTabCount);
+    for (int i = 0; i < kTabCount; ++i) {
+        if (i == kTabMods && !show_mods())
+            continue;
+        out.push_back(i);
+    }
+    return out;
+}
+
+void MenuUi::step_tab(int delta) {
+    const auto tabs = visible_tabs();
+    if (tabs.empty())
+        return;
+    std::size_t pos = 0;
+    for (std::size_t i = 0; i < tabs.size(); ++i) {
+        if (tabs[i] == tab_) {
+            pos = i;
+            break;
+        }
+    }
+    const long n = static_cast<long>(tabs.size());
+    const long next = ((static_cast<long>(pos) + delta) % n + n) % n;
+    set_tab(tabs[static_cast<std::size_t>(next)]);
+}
 
 void MenuUi::show(const std::string& screen) {
     modal_open_ = false;
@@ -385,12 +418,17 @@ void MenuUi::show(const std::string& screen) {
 }
 
 void MenuUi::open_panel(const std::string& tab) {
-    const int ntabs = tab_count();
-    for (int i = 0; i < ntabs; ++i)
-        if (tab == kTabs[i][0])
-            tab_ = i;
-    if (tab_ >= ntabs)
-        tab_ = 0;
+    const auto tabs = visible_tabs();
+    bool found = false;
+    for (int idx : tabs) {
+        if (tab == kTabs[idx][0]) {
+            tab_ = idx;
+            found = true;
+            break;
+        }
+    }
+    if (!found && std::find(tabs.begin(), tabs.end(), tab_) == tabs.end())
+        tab_ = tabs.empty() ? 0 : tabs.front();
     if (!panel_ && mode_ == Mode::Pregame)
         panel_from_ = focus_id();
     if (!panel_ || mode_ == Mode::InGame) {
@@ -406,6 +444,7 @@ void MenuUi::open_panel(const std::string& tab) {
 }
 
 void MenuUi::close_panel() {
+    clear_ra_password();
     if (modal_open_ && modal_.confirm_quit) {
         modal_open_ = false;
         dirty_ = true;
@@ -1305,16 +1344,186 @@ std::string MenuUi::tab_mods() {
     return s;
 }
 
+void MenuUi::clear_ra_password() {
+    volatile char* p = ra_pass_.data();
+    for (std::size_t i = 0; i < ra_pass_.size(); ++i) p[i] = 0;
+    ra_pass_.clear();
+}
+
+void MenuUi::sync_ra_inputs_from_dom() {
+    if (!doc_)
+        return;
+    if (auto* el = dynamic_cast<Rml::ElementFormControlInput*>(doc_->GetElementById("ra-user")))
+        ra_user_ = el->GetValue();
+    if (auto* el = dynamic_cast<Rml::ElementFormControlInput*>(doc_->GetElementById("ra-pass")))
+        ra_pass_ = el->GetValue();
+}
+
+std::string MenuUi::ra_status_digest() const {
+    const auto snap = ra::snapshot();
+    return std::to_string(static_cast<int>(snap.status)) + "|" + snap.user + "|" +
+           snap.game_title + "|" + snap.disc_hash + "|" + snap.last_error + "|" +
+           std::to_string(snap.unlocked_count) + "/" + std::to_string(snap.total_count) + "|" +
+           std::to_string(snap.points_earned) + "/" + std::to_string(snap.points_total);
+}
+
+std::string MenuUi::tab_achievements() {
+    const auto snap = ra::snapshot();
+    const bool enabled_ui = draft_.get_bool("retroachievements", false);
+    std::string s = row_onoff(
+        "retroachievements", "RetroAchievements (Casual)", enabled_ui,
+        "Optional casual-mode (softcore) achievements via <b>RetroAchievements.org</b>.<br/><br/>"
+        "<b>Off</b> performs zero network activity and adds zero frame overhead.<br/><br/>"
+        "Hardcore mode is permanently disabled on recomp ports. Your password is never saved to "
+        "<b>settings.ini</b>.",
+        true);
+
+    if (!snap.available) {
+        s += "<div class=\"ra-card ra-error\">RetroAchievements support was not compiled into "
+             "this build.</div>";
+        s += "<div class=\"ra-credit\">Powered by RetroAchievements (retroachievements.org)</div>";
+        return s;
+    }
+
+    std::string dot_cls;
+    std::string status_text;
+    std::string status_meta;
+    if (!enabled_ui) {
+        status_text = "Disabled";
+        status_meta = "No network traffic or memory scanning while off.";
+    } else {
+        switch (snap.status) {
+        case ra::Status::Off:
+            status_text = "Ready to sign in (Casual / Softcore)";
+            status_meta = "Click Apply or Sign In to connect to retroachievements.org.";
+            break;
+        case ra::Status::SignedOut:
+            status_text = "Signed out";
+            status_meta = "Sign in with your RetroAchievements account to load this game's set.";
+            break;
+        case ra::Status::SigningIn:
+            dot_cls = "ok";
+            status_text = "Signing in" + std::string(kEllipsis);
+            break;
+        case ra::Status::SignedIn:
+            dot_cls = "ok";
+            status_text = "Signed in as " + snap.user;
+            status_meta = snap.disc_hash.empty() ? "Hashing disc image" + std::string(kEllipsis)
+                                                 : "Waiting for game set lookup" + std::string(kEllipsis);
+            break;
+        case ra::Status::Loading:
+            dot_cls = "ok";
+            status_text = "Loading achievements" + std::string(kEllipsis);
+            status_meta = "Signed in as " + snap.user;
+            break;
+        case ra::Status::Active:
+            dot_cls = "ok";
+            status_text = snap.game_title.empty() ? "Active (Casual)" : snap.game_title;
+            status_meta = "Signed in as " + snap.user + kDot +
+                          std::to_string(snap.unlocked_count) + " / " +
+                          std::to_string(snap.total_count) + " unlocked" + kDot +
+                          std::to_string(snap.points_earned) + " / " +
+                          std::to_string(snap.points_total) + " pts";
+            if (snap.held)
+                status_meta += kDot + std::string("Paused (roster unlock active)");
+            break;
+        case ra::Status::NoGame:
+            dot_cls = "warn";
+            status_text = "No achievement set found";
+            status_meta = "Signed in as " + snap.user + " — this disc copy is not matched on RA.";
+            break;
+        }
+    }
+
+    s += "<div class=\"ra-card\"><div class=\"ra-status-row\"><span class=\"ra-status-dot " +
+         dot_cls + "\"></span><span class=\"ra-status-label\">" + esc(status_text) + "</span></div>";
+    if (!status_meta.empty())
+        s += "<div class=\"ra-status-meta\">" + esc(status_meta) + "</div>";
+    if (enabled_ui) {
+        s += "<div class=\"ra-hash\">Disc MD5: " +
+             esc(snap.disc_hash.empty() ? std::string("pending") : snap.disc_hash) + "</div>";
+    }
+    s += "</div>";
+
+    if (!snap.last_error.empty() && enabled_ui)
+        s += "<div class=\"ra-card ra-error\">" + esc(snap.last_error) + "</div>";
+
+    const bool signed_in = (snap.status == ra::Status::SignedIn ||
+                            snap.status == ra::Status::Loading ||
+                            snap.status == ra::Status::Active ||
+                            snap.status == ra::Status::NoGame);
+
+    if (enabled_ui && !signed_in) {
+        descs_["ra-user"] = {
+            "RetroAchievements Username",
+            "Your username on <b>retroachievements.org</b>. Only the session token returned by "
+            "RetroAchievements is stored locally (in <b>retroachievements.json</b>).",
+            true};
+        descs_["ra-pass"] = {
+            "RetroAchievements Password",
+            "Used once to obtain a session token and immediately wiped from memory. Never written "
+            "to <b>settings.ini</b> or logged.",
+            true};
+        descs_["ra-signin"] = {
+            "Sign In",
+            "Authenticates with <b>retroachievements.org</b> in casual (softcore) mode and loads "
+            "achievements matching this disc's MD5 hash.",
+            true};
+        s += "<div class=\"ra-card\">"
+             "<div class=\"ra-form-row\"><span class=\"ra-form-label\">Username</span>"
+             "<input id=\"ra-user\" class=\"ra-input focusable\" type=\"text\" value=\"" +
+             esc(ra_user_) + "\"/></div>"
+             "<div class=\"ra-form-row\"><span class=\"ra-form-label\">Password</span>"
+             "<input id=\"ra-pass\" class=\"ra-input focusable\" type=\"password\" value=\"" +
+             esc(ra_pass_) + "\"/></div>"
+             "<div class=\"ra-form-actions\">"
+             "<div id=\"ra-signin\" class=\"button secondary focusable\" act=\"ra-login\">" +
+             (snap.status == ra::Status::SigningIn ? "Signing in..." : "Sign In") +
+             "</div></div></div>";
+        s += "<div class=\"ra-privacy\">Only your session token is saved in "
+             "retroachievements.json. Passwords are never saved to settings.ini.</div>";
+    } else if (enabled_ui && signed_in) {
+        descs_["ra-signout"] = {
+            "Sign Out",
+            "Signs out and deletes the saved session token (<b>retroachievements.json</b>).",
+            true};
+        s += "<div class=\"ra-card\"><div class=\"ra-form-actions\">"
+             "<div class=\"ra-status-label\">Signed in as " +
+             esc(snap.user) +
+             "</div><div id=\"ra-signout\" class=\"button danger focusable\" act=\"ra-logout\">"
+             "Sign Out</div></div></div>";
+
+        const auto list = ra::achievements();
+        if (!list.empty()) {
+            s += "<div class=\"psection\">Achievements</div><div class=\"ra-list\">";
+            for (const auto& it : list) {
+                s += std::string("<div class=\"ra-ach-item") + (it.unlocked ? " unlocked" : "") +
+                     "\"><div class=\"ra-ach-body\"><div class=\"ra-ach-title\">" +
+                     esc(it.title) +
+                     (it.unlocked ? " &#10003;" : "") +
+                     "</div><div class=\"ra-ach-desc\">" + esc(it.description) +
+                     (it.progress.empty() ? std::string() : "  [" + esc(it.progress) + "]") +
+                     "</div></div><div class=\"ra-ach-pts\">" + std::to_string(it.points) +
+                     " PTS</div></div>";
+            }
+            s += "</div>";
+        }
+    }
+
+    s += "<div class=\"ra-credit\">Powered by RetroAchievements (retroachievements.org)</div>";
+    return s;
+}
+
 std::string MenuUi::page_panel() {
     descs_.clear();
     std::string s = "<div id=\"shade\"></div><div id=\"panel\"><div id=\"ptabs\">";
-    const int ntabs = tab_count();
-    if (tab_ >= ntabs)
-        tab_ = 0;
-    for (int i = 0; i < ntabs; ++i)
-        s += std::string("<div id=\"tab-") + kTabs[i][0] + "\" class=\"ptab focusable" +
-             (i == tab_ ? " active" : "") + "\" act=\"tab:" + std::to_string(i) + "\">" +
-             kTabs[i][1] + "</div>";
+    const auto tabs = visible_tabs();
+    if (std::find(tabs.begin(), tabs.end(), tab_) == tabs.end())
+        tab_ = tabs.empty() ? 0 : tabs.front();
+    for (int idx : tabs)
+        s += std::string("<div id=\"tab-") + kTabs[idx][0] + "\" class=\"ptab focusable" +
+             (idx == tab_ ? " active" : "") + "\" act=\"tab:" + std::to_string(idx) + "\">" +
+             kTabs[idx][1] + "</div>";
     s += "<div class=\"pspacer\"></div><div id=\"p-quit\" class=\"pquit focusable\" "
          "act=\"ask-quit\">Quit Game</div><div id=\"p-close\" class=\"pclose focusable\" "
          "act=\"close\">\xC3\x97</div></div><div id=\"pbody\"" +
@@ -1325,7 +1534,8 @@ std::string MenuUi::page_panel() {
     case 1: s += tab_controls(); break;
     case 2: s += tab_graphics(); break;
     case 3: s += tab_sound(); break;
-    default: s += tab_mods(); break;
+    case 4: s += tab_mods(); break;
+    default: s += tab_achievements(); break;
     }
     s += "</div><div id=\"pdesc\"><div id=\"pdesc-title\"></div><div id=\"pdesc-text\"></div><div "
          "id=\"pdesc-note\"></div></div></div><div id=\"pfoot\"><div id=\"phints\">";
@@ -1395,6 +1605,8 @@ void MenuUi::describe(Rml::Element* e) {
 }
 
 void MenuUi::rebuild() {
+    if (panel_ && tab_ == kTabAchievements)
+        sync_ra_inputs_from_dom();
     dirty_ = false;
     redraw_ = true;
     Rml::Element* focused_el = ctx_->GetFocusElement();
@@ -1447,8 +1659,10 @@ void MenuUi::rebuild() {
 void MenuUi::set_tab(int t) {
     if (!panel_)
         return;
-    const int ntabs = tab_count();
-    tab_ = (t % ntabs + ntabs) % ntabs;
+    const auto tabs = visible_tabs();
+    if (std::find(tabs.begin(), tabs.end(), t) == tabs.end())
+        return;
+    tab_ = t;
     Rml::Element* f = focused();
     if (f && f->GetId().rfind("tab-", 0) == 0)
         want_focus_ = std::string("tab-") + kTabs[tab_][0];
@@ -1625,8 +1839,36 @@ void MenuUi::run_act(const std::string& act, Rml::Event* ev) {
         want_focus_ = "modal-cancel";
         dirty_ = true;
     } else if (kind == "tab") {
-        tab_ = std::clamp(std::atoi(arg.c_str()), 0, tab_count() - 1);
+        const int want = std::atoi(arg.c_str());
+        const auto tabs = visible_tabs();
+        if (std::find(tabs.begin(), tabs.end(), want) != tabs.end())
+            tab_ = want;
         want_focus_ = std::string("tab-") + kTabs[tab_][0];
+        dirty_ = true;
+    } else if (kind == "ra-login") {
+        sync_ra_inputs_from_dom();
+        std::string user = ra_user_;
+        std::string pass = std::move(ra_pass_);
+        clear_ra_password();
+        if (auto* el = dynamic_cast<Rml::ElementFormControlInput*>(doc_->GetElementById("ra-pass")))
+            el->SetValue("");
+        if (!draft_.get_bool("retroachievements", false))
+            draft_.set("retroachievements", "true");
+        if (draft_.pending("retroachievements")) {
+            cfg_.settings->set_bool("retroachievements", true);
+            cfg_.settings->save();
+            draft_.revert();
+            if (host_.applied)
+                host_.applied();
+        }
+        ra::set_enabled(true);
+        ra::request_login(user, std::move(pass));
+        ra_digest_.clear();
+        dirty_ = true;
+    } else if (kind == "ra-logout") {
+        clear_ra_password();
+        ra::request_logout();
+        ra_digest_.clear();
         dirty_ = true;
     } else if (kind == "set") {
         const auto eq = arg.find('=');
@@ -1845,7 +2087,7 @@ void MenuUi::ProcessEvent(Rml::Event& ev) {
             }
             return;
         }
-        if (k == Rml::Input::KI_LEFT || k == Rml::Input::KI_RIGHT) {
+        if (!text_input_focused() && (k == Rml::Input::KI_LEFT || k == Rml::Input::KI_RIGHT)) {
             const int step = k == Rml::Input::KI_LEFT ? -1 : +1;
             const std::string act = focus->GetAttribute<Rml::String>("act", "");
             const auto colon = act.find(':');
@@ -1863,7 +2105,8 @@ void MenuUi::ProcessEvent(Rml::Event& ev) {
                 return;
             }
         }
-        if (arrow) {
+        if (arrow && (!text_input_focused() ||
+                      k == Rml::Input::KI_UP || k == Rml::Input::KI_DOWN)) {
             navigate(focus, k);
             ev.StopPropagation();
         }
@@ -2089,6 +2332,11 @@ void MenuUi::pad_dir(Rml::Input::KeyIdentifier k) {
     key(k);
 }
 
+bool MenuUi::text_input_focused() const {
+    Rml::Element* f = focused();
+    return f && f->GetTagName() == "input";
+}
+
 bool MenuUi::handle(const SDL_Event& ev, const MouseMap& map) {
     if (!ctx_)
         return false;
@@ -2114,16 +2362,47 @@ bool MenuUi::handle(const SDL_Event& ev, const MouseMap& map) {
     }
     if (capture_.active && capture_event(ev))
         return true;
+    const bool typing = text_input_focused();
     switch (ev.type) {
     case SDL_EVENT_KEY_DOWN: {
         const SDL_Keycode k = ev.key.key;
-        if (k == SDLK_ESCAPE || k == SDLK_BACKSPACE) {
+        if (k == SDLK_ESCAPE) {
+            if (!ev.key.repeat)
+                back();
+            return true;
+        }
+        if (typing) {
+            if (k == SDLK_V && (ev.key.mod & SDL_KMOD_CTRL)) {
+                if (char* clip = SDL_GetClipboardText()) {
+                    std::string clean;
+                    for (const char* p = clip; *p; ++p)
+                        if (*p != '\r' && *p != '\n')
+                            clean += *p;
+                    if (!clean.empty())
+                        ctx_->ProcessTextInput(clean);
+                    SDL_free(clip);
+                    redraw_ = true;
+                }
+                return true;
+            }
+            if ((k == SDLK_RETURN || k == SDLK_KP_ENTER) && !ev.key.repeat) {
+                run_act("ra-login", nullptr);
+                return true;
+            }
+            if (k == SDLK_RETURN && (ev.key.mod & SDL_KMOD_ALT))
+                return false;
+            ctx_->ProcessKeyDown(RmlSDL::ConvertKey(static_cast<int>(k)),
+                                 RmlSDL::GetKeyModifierState());
+            redraw_ = true;
+            return true;
+        }
+        if (k == SDLK_BACKSPACE) {
             if (!ev.key.repeat)
                 back();
             return true;
         }
         if (k == SDLK_Q || k == SDLK_E) {
-            set_tab(tab_ + (k == SDLK_Q ? -1 : 1));
+            step_tab(k == SDLK_Q ? -1 : 1);
             return true;
         }
         if (k == SDLK_RETURN && (ev.key.mod & SDL_KMOD_ALT))
@@ -2137,6 +2416,10 @@ bool MenuUi::handle(const SDL_Event& ev, const MouseMap& map) {
                            RmlSDL::GetKeyModifierState());
         return true;
     case SDL_EVENT_TEXT_INPUT:
+        if (typing && ev.text.text && *ev.text.text) {
+            ctx_->ProcessTextInput(ev.text.text);
+            redraw_ = true;
+        }
         return true;
     case SDL_EVENT_MOUSE_MOTION: {
         float cx = 0, cy = 0;
@@ -2173,8 +2456,8 @@ bool MenuUi::handle(const SDL_Event& ev, const MouseMap& map) {
         case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: pad_dir(Rml::Input::KI_RIGHT); break;
         case SDL_GAMEPAD_BUTTON_SOUTH: key(Rml::Input::KI_RETURN); break;
         case SDL_GAMEPAD_BUTTON_EAST: back(); break;
-        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: set_tab(tab_ - 1); break;
-        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: set_tab(tab_ + 1); break;
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: step_tab(-1); break;
+        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: step_tab(1); break;
         case SDL_GAMEPAD_BUTTON_START:
             // Before the game Start starts it; in game Start belongs to the game.
             if (mode_ == Mode::Pregame && !panel_ && playable() && host_.start)
@@ -2227,6 +2510,17 @@ void MenuUi::tick() {
     if (!toast_.empty() && SDL_GetTicks() >= toast_until_) {
         toast_.clear();
         dirty_ = true;
+    }
+    if (panel_ && tab_ == kTabAchievements) {
+        const std::uint64_t now = SDL_GetTicks();
+        if (now - last_ra_poll_ms_ >= 200) {
+            last_ra_poll_ms_ = now;
+            const std::string digest = ra_status_digest();
+            if (digest != ra_digest_) {
+                ra_digest_ = digest;
+                dirty_ = true;
+            }
+        }
     }
     // Live RTC readout & Microphone RMS meter updates while panel is open.
     if (panel_ && doc_ && mode_ == Mode::InGame) {

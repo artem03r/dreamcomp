@@ -22,6 +22,7 @@ body {
 	background-color: #0a1122;
 }
 body.ingame { background-color: transparent; }
+body.toast-only #page { display: none; }
 
 #page {
 	position: absolute;
@@ -160,12 +161,13 @@ body.ingame #panel { background-color: rgba(8, 12, 22, 228); }
 .ptab {
 	height: 64dp;
 	line-height: 62dp;
-	padding: 0 20dp;
-	font-size: 25dp;
-	letter-spacing: 1dp;
+	padding: 0 14dp;
+	font-size: 21dp;
+	letter-spacing: 0.5dp;
 	color: #8f9bb2;
 	border-bottom: 2dp transparent;
 	cursor: pointer;
+	white-space: nowrap;
 }
 .ptab:hover { color: #e3e8f1; }
 .ptab.active { color: #ffffff; border-bottom-color: #4fb3ff; }
@@ -693,3 +695,189 @@ scrollbarvertical { width: 6dp; margin-left: 4dp; }
 scrollbarvertical slidertrack { background-color: transparent; }
 scrollbarvertical sliderbar { background-color: #283044; border-radius: 3dp; }
 scrollbarvertical sliderarrowdec, scrollbarvertical sliderarrowinc { height: 0; }
+
+/* ---- RetroAchievements tab & in-game casual toast -------------------------------------------- */
+.ra-card {
+	margin: 10dp 18dp 10dp 26dp;
+	padding: 12dp 16dp;
+	border-radius: 10dp;
+	background-color: rgba(18, 26, 44, 210);
+	border: 1dp #2a3550;
+}
+.ra-card.ra-error {
+	background-color: rgba(64, 22, 26, 210);
+	border-color: #a14449;
+	color: #f6b3ae;
+	font-size: 15dp;
+}
+.ra-status-row {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+}
+.ra-status-dot {
+	display: block;
+	width: 10dp;
+	height: 10dp;
+	border-radius: 5dp;
+	margin-right: 10dp;
+	background-color: #6b7690;
+}
+.ra-status-dot.ok { background-color: #f79e08; }
+.ra-status-dot.warn { background-color: #f08a83; }
+.ra-status-label {
+	flex: 1 1 auto;
+	font-size: 17dp;
+	font-weight: 600;
+	color: #ffffff;
+}
+.ra-status-meta {
+	font-size: 13dp;
+	color: #8f9bb2;
+	margin-top: 4dp;
+}
+.ra-hash {
+	font-size: 12dp;
+	color: #7d8aa3;
+	margin-top: 4dp;
+}
+.ra-form-row {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	margin-bottom: 10dp;
+}
+.ra-form-label {
+	width: 120dp;
+	font-size: 16dp;
+	font-weight: 600;
+	color: #dfe5ef;
+}
+.ra-input {
+	flex: 1 1 auto;
+	height: 38dp;
+	line-height: 36dp;
+	padding: 0 12dp;
+	font-family: Inter;
+	font-size: 16dp;
+	color: #ffffff;
+	background-color: #0d1526;
+	border: 1dp #3a465e;
+	border-radius: 6dp;
+}
+.ra-input:focus {
+	border-color: #f79e08;
+	background-color: #111c33;
+}
+.ra-form-actions {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	margin-top: 4dp;
+}
+.ra-form-actions .button {
+	height: 38dp;
+	line-height: 36dp;
+	font-size: 16dp;
+	padding: 0 20dp;
+}
+.ra-privacy {
+	margin: 6dp 18dp 8dp 26dp;
+	font-size: 13dp;
+	color: #7d8aa3;
+}
+.ra-credit {
+	margin: 12dp 18dp 10dp 26dp;
+	font-size: 13dp;
+	color: #6b7690;
+}
+.ra-list {
+	margin: 6dp 18dp 6dp 26dp;
+}
+.ra-ach-item {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	padding: 8dp 12dp;
+	margin-bottom: 6dp;
+	border-radius: 8dp;
+	background-color: rgba(16, 23, 39, 190);
+	border: 1dp #222b3d;
+}
+.ra-ach-item.unlocked {
+	border-color: #8f6212;
+	background-color: rgba(38, 29, 14, 190);
+}
+.ra-ach-body {
+	flex: 1 1 auto;
+	padding-right: 10dp;
+}
+.ra-ach-title {
+	font-size: 15dp;
+	font-weight: 600;
+	color: #e3e8f1;
+}
+.ra-ach-item.unlocked .ra-ach-title { color: #ffd794; }
+.ra-ach-desc {
+	font-size: 13dp;
+	color: #8f9bb2;
+	margin-top: 2dp;
+}
+.ra-ach-pts {
+	flex: 0 0 auto;
+	padding: 2dp 8dp;
+	border-radius: 5dp;
+	font-size: 12dp;
+	font-weight: bold;
+	color: #f7c56a;
+	background-color: rgba(247, 158, 8, 30);
+	border: 1dp rgba(247, 158, 8, 120);
+}
+
+#ra-toast-host {
+	position: absolute;
+	right: 24dp;
+	top: 24dp;
+	width: 390dp;
+	pointer-events: none;
+}
+.ra-toast {
+	padding: 14dp 16dp;
+	background-color: rgba(10, 15, 27, 236);
+	border: 2dp #f79e08;
+	border-radius: 10dp;
+}
+.ra-toast-top {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	margin-bottom: 4dp;
+}
+.ra-toast-kicker {
+	flex: 1 1 auto;
+	font-size: 11dp;
+	font-weight: bold;
+	letter-spacing: 1.5dp;
+	text-transform: uppercase;
+	color: #f7c56a;
+}
+.ra-toast-pts {
+	flex: 0 0 auto;
+	padding: 2dp 8dp;
+	border-radius: 5dp;
+	font-size: 12dp;
+	font-weight: bold;
+	color: #161005;
+	background-color: #f79e08;
+}
+.ra-toast-title {
+	font-size: 18dp;
+	font-weight: bold;
+	color: #ffffff;
+	margin-bottom: 2dp;
+}
+.ra-toast-desc {
+	font-size: 13dp;
+	color: #c4cdde;
+	line-height: 1.3;
+}

@@ -14,4 +14,7 @@
 | PromptFont 1.10 | downloaded at configure time (SHA-256 checked), shipped in `<exe dir>/frontend/fonts/` | SIL OFL 1.1 | Yukari "Shinmera" Hafner; controller prompt glyphs; licence shipped as `PromptFont-LICENSE.txt` |
 | Vulkan loader | system | Apache-2.0 | |
 | SMAA (`iryoku/smaa`) | `engine/render/src/vk/smaa_luts.h`, `engine/render/shaders/smaa_*.{vert,frag}` | MIT | Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro, Diego Gutierrez; subpixel morphological anti-aliasing lookup tables and shaders |
+| RecompAchievements (`493eca89`) | fetched at configure time (`cmake/DreamcompRetroAchievements.cmake`), not committed | Recomp Achievements License 1.0 / GPL-2.0 | elripalda; casual-mode RetroAchievements SDK (`rl_achievements`) |
+| rcheevos (via RecompAchievements) | fetched at configure time, not committed | MIT | RetroAchievements.org; achievement runtime, client, and disc hashing |
+| cJSON (via RecompAchievements) | fetched at configure time, not committed | MIT | Dave Gamble and contributors; JSON parser |
 | Widescreen values for some titles | port sources | — | facts taken from Flycast's `core/cheats.cpp` table (GPL-2.0), credited at the use site |

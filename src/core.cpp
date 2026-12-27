@@ -31,6 +31,7 @@
 #include "dream/runtime/system.h"
 #include "dreamcomp/port.h"
 #include "dreamcomp/hud.h"
+#include "dreamcomp/retroachievements.h"
 #include "dreamcomp/sharp2d.h"
 #include "dreamcomp/settings.h"
 
@@ -61,6 +62,37 @@ Settings g_settings;
 std::string& port_version_ref() {
     static std::string v;
     return v;
+}
+
+std::string sanitize_ra_product() {
+    std::string raw = (g_port && g_port->id && *g_port->id) ? std::string(g_port->id) + "-recomp"
+                                                            : std::string("dreamcomp-port");
+    std::string out;
+    out.reserve(std::min<std::size_t>(raw.size(), 48));
+    for (unsigned char c : raw) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '.' || c == '_' || c == '-')
+            out += static_cast<char>(c);
+        if (out.size() >= 48)
+            break;
+    }
+    return out.empty() ? std::string("dreamcomp-port") : out;
+}
+
+std::string sanitize_ra_version() {
+    std::string raw = port_version_ref().empty() ? std::string(DREAMCOMP_VERSION) : port_version_ref();
+    std::string out;
+    out.reserve(std::min<std::size_t>(raw.size(), 32));
+    for (unsigned char c : raw) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '.' || c == '_' || c == '-' || c == '+')
+            out += static_cast<char>(c);
+        if (out.size() >= 32)
+            break;
+    }
+    if (out.empty() || out[0] < '0' || out[0] > '9')
+        return "0.1.0";
+    return out;
 }
 
 // "dreamcomp 0.1.0 · Soulcalibur 0.1.0", bottom-left in the launcher.
@@ -311,6 +343,14 @@ public:
         }
         // The launcher runs before anything is derived from the settings: Start saves the
         // player's choices, and everything below builds the engine's flags from them.
+        config_dir_ = g_settings.file().empty() ? default_config_dir(id) : g_settings.file().parent_path();
+        {
+            std::string pre_disc = flag_value(args, "--disc");
+            if (pre_disc.empty())
+                pre_disc = g_settings.get("disc");
+            disc_path_ = pre_disc.empty() ? std::filesystem::path() : std::filesystem::u8path(pre_disc);
+            ra::configure(sanitize_ra_product(), sanitize_ra_version(), config_dir_, disc_path_);
+        }
         if (!shot.empty() || (play && !no_launcher))
             run_launcher(args, shot, shot_tab, shot_size);
         // `--set` is parsed after this, but the texture keys decide which engine flags to add
@@ -330,6 +370,7 @@ public:
                  key == "unlock_all_characters" || key == "outline_thickness" ||
                  key == "language" ||
                  key == "smaa" || key == "ssao" || key == "hd_ui_upscale" ||
+                 key == "retroachievements" ||
                  key == "mic_device" || key == "mic_gain" || key == "mic_mode" ||
                  key == "mic_muted" || key == "mic_ptt_key" || key == "rtc_offset_seconds"))
                 g_settings.set(key, kv.substr(eq + 1));
@@ -407,6 +448,12 @@ public:
                 args.push_back("--disc");
                 args.push_back(disc);
             }
+        }
+        {
+            const std::string final_disc = flag_value(args, "--disc");
+            if (!final_disc.empty())
+                disc_path_ = std::filesystem::u8path(final_disc);
+            ra::set_disc_path(disc_path_);
         }
         // Played in a window -- double-clicked, --launcher, or `--window` (tools/dc.py run) -- with
         // the player's saved choices. A flag given on the command line wins (scenarios pass their
@@ -524,7 +571,7 @@ public:
                      "  --no-launcher          skip it (also DREAMCOMP_NO_LAUNCHER=1)\n"
                      "  --launcher-screenshot FILE.png  write the frontend's screens as PNGs, exit\n"
                      "  --launcher-screen NAME launcher, or settings/TAB (general, controls,\n"
-                     "                         graphics, sound, mods)\n"
+                     "                         graphics, sound, mods, achievements)\n"
                      "  In a window, Escape or a pad's Select/Back opens the settings panel over\n"
                      "  the running game; DREAMCOMP_NO_OVERLAY=1 turns that off.\n"
                      "  --launcher-size WxH    launcher window size (default 1280x720)\n"
@@ -554,6 +601,12 @@ public:
         sharp_2d_ = g_settings.get_bool("sharp_2d", true) &&
                     std::getenv("DREAMCOMP_NO_SHARP_2D") == nullptr;
         apply_presentation();
+        ra::configure(sanitize_ra_product(), sanitize_ra_version(), config_dir_, disc_path_);
+        ra::attach_memory(&sys.memory);
+        ra::set_hold(g_port && g_port->unlock_all_characters &&
+                     g_settings.get_bool("unlock_all_characters", false));
+        if (g_settings.get_bool("retroachievements", false))
+            ra::set_enabled(true);
         if (g_port && g_port->on_start)
             g_port->on_start(sys, g_settings);
         std::printf("dreamcomp: %s, settings %s%s\n", g_port && g_port->title ? g_port->title : "?",
@@ -589,9 +642,13 @@ public:
     }
 
     void on_vblank(dream::System& sys) override {
+        ra::on_vblank();
 #ifdef DREAMCOMP_WITH_FRONTEND
-        if (overlay_)
+        if (overlay_) {
+            for (const auto& t : ra::pop_toasts())
+                overlay_->push_toast(t);
             overlay_->on_vblank(vblanks_);
+        }
 #endif
         ++vblanks_;
         follow_window();
@@ -802,10 +859,12 @@ public:
 #ifdef DREAMCOMP_WITH_FRONTEND
     bool on_event(const void* ev) override { return overlay_ && overlay_->on_event(ev); }
     bool overlay_open() override { return overlay_ && overlay_->is_open(); }
+    bool overlay_visible() override { return overlay_ && overlay_->is_visible(); }
     // The HUD editor's pause (P key / Pause button): the game holds at its vblank and the last
     // frame is redrawn with each HUD change (host_ext.h guest_paused).
     bool guest_paused() override { return hud_paused_.load(std::memory_order_relaxed); }
     void on_paused_tick() override {
+        ra::on_idle();
         if (overlay_)
             overlay_->on_paused_tick();
     }
@@ -866,6 +925,9 @@ public:
             hc.set_ssao(g_settings.get_bool("ssao", false));
         if (hc.set_hd_ui_upscale)
             hc.set_hd_ui_upscale(g_settings.get_bool("hd_ui_upscale", false));
+        ra::set_hold(g_port && g_port->unlock_all_characters &&
+                     g_settings.get_bool("unlock_all_characters", false));
+        ra::set_enabled(g_settings.get_bool("retroachievements", false));
         // Resolution: the render target is rebuilt at the next vblank (no restart).
         if (hc.set_render_scale)
             hc.set_render_scale(static_cast<unsigned>(std::clamp(g_settings.get_int("scale", 2), 1, 8)));
@@ -880,6 +942,7 @@ public:
     }
 
     void on_stop(dream::System& sys, const char* why) override {
+        ra::shutdown();
 #ifdef DREAMCOMP_WITH_FRONTEND
         overlay_.reset();
 #endif
@@ -909,7 +972,7 @@ private:
     }
 
     bool save_on_exit_ = false;
-    std::filesystem::path config_path_, exe_dir_;
+    std::filesystem::path config_path_, config_dir_, disc_path_, exe_dir_;
     std::uint64_t vblanks_ = 0;
 #ifdef DREAMCOMP_WITH_FRONTEND
     std::unique_ptr<frontend::Overlay> overlay_;

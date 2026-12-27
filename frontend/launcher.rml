@@ -9,5 +9,6 @@
 </head>
 <body>
 	<div id="page"></div>
+	<div id="ra-toast-host"></div>
 </body>
 </rml>
