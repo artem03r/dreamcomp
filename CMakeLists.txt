@@ -43,8 +43,9 @@ endif()
 option(DREAMCOMP_RETROACHIEVEMENTS "Build casual-mode RetroAchievements support" ON)
 if(DREAMCOMP_RETROACHIEVEMENTS)
   include(cmake/DreamcompRetroAchievements.cmake)
-  target_link_libraries(dreamcomp_core PUBLIC rl_achievements)
-  target_compile_definitions(dreamcomp_core PUBLIC DREAMCOMP_WITH_RA)
+  target_link_libraries(dreamcomp_core PRIVATE rl_achievements)
+  target_link_libraries(dreamcomp_core INTERFACE $<LINK_ONLY:rl_achievements>)
+  target_compile_definitions(dreamcomp_core PRIVATE DREAMCOMP_WITH_RA)
 endif()
 
 # The launcher window players see before the game (docs/FRONTEND.md). Needs SDL3; a headless
