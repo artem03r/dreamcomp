@@ -52,7 +52,8 @@ float parse_aspect(const std::string& s);  // "16:9" -> 1.778; anything else -> 
 // implemented.
 std::vector<Choice> aspect_choices(bool widescreen, float max_aspect);
 std::vector<Choice> fit_choices();
-std::vector<Choice> fps_choices();  // setting `fps`: auto / 120 / 60 (docs/INTERPOLATION.md)
+std::vector<Choice> fps_choices(bool allow_interpolation = false);  // setting `fps`: 60 (or auto / 120 / 60)
+std::string clamp_fps(const std::string& fps, bool allow_interpolation);
 // Index of `value` in `choices` (0 if absent), and the value `step` places further, wrapping.
 std::size_t choice_index(const std::vector<Choice>& choices, const std::string& value);
 std::string cycle(const std::vector<Choice>& choices, const std::string& value, int step);

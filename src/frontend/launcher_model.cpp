@@ -89,8 +89,18 @@ std::vector<Choice> aspect_choices(bool widescreen, float max_aspect) {
     return out;
 }
 
-std::vector<Choice> fps_choices() {
+std::vector<Choice> fps_choices(bool allow_interpolation) {
+    if (!allow_interpolation)
+        return {{"60", "60  (original)"}};
     return {{"auto", "Auto"}, {"120", "120"}, {"60", "60  (original)"}};
+}
+
+std::string clamp_fps(const std::string& fps, bool allow_interpolation) {
+    if (!allow_interpolation)
+        return "60";
+    if (fps == "auto" || fps == "120" || fps == "60")
+        return fps;
+    return "60";
 }
 
 std::vector<Choice> fit_choices() {

@@ -62,8 +62,15 @@ public:
     // another, and the two need different samplers.
     // `stride_width` is the width in texels from TEXT_CONTROL (`0x005F80E4`), used when
     // TCW.StrideSelect is set (0 falls back to TSP TexU).
+    // `ui_2d` marks textures used exclusively by 2D UI polygons; when `hd_ui_upscale()` is enabled,
+    // eligible entries are separated by key bit 23 and upscaled on cache-miss upload.
     VkDescriptorSet get(VkCommandBuffer cmd, std::uint32_t tcw, std::uint32_t tsp, bool tiled,
-                        std::uint32_t stride_width = 0);
+                        std::uint32_t stride_width = 0, bool ui_2d = false);
+
+    // Enables or disables edge-directed 2x/4x upscaling for eligible 2D UI textures. Toggling the
+    // setting invalidates the cache so existing entries rebuild cleanly.
+    void set_hd_ui_upscale(bool on);
+    bool hd_ui_upscale() const noexcept { return hd_ui_upscale_; }
 
     // A 1x1 opaque white texture, bound when a polygon's own texture could not be decoded. The
     // shader is told not to sample, but Vulkan still wants a valid set bound, and a white texel
@@ -85,6 +92,9 @@ public:
     // Textures dropped because the renderer wrote over them: a non-zero count means the title
     // really is rendering to a texture rather than merely double buffering.
     std::uint32_t overwritten = 0;
+    // HD 2D UI upscaling diagnostics (reset on invalidate()).
+    std::uint32_t upscaled = 0;
+    std::uint64_t upscaled_vram_bytes = 0;
     const std::string& error() const noexcept { return error_; }
 
     // Texture dumping and replacement packs (dreamcomp, texture_pack.h). Inactive unless the
@@ -177,6 +187,7 @@ private:
     std::string error_;
     TextureReplacer replacer_;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> written_ranges_;
+    bool hd_ui_upscale_ = false;
 };
 
 }  // namespace dream::render::vk

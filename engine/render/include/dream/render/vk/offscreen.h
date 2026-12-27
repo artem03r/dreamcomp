@@ -65,6 +65,7 @@ private:
     Context* ctx_ = nullptr;
     VkExtent2D extent_{};
     AttachmentImage colour_, depth_;
+    VkFormat depth_format_ = VK_FORMAT_UNDEFINED;
     VkImageView depth_sample_view_ = VK_NULL_HANDLE;
     bool depth_sampleable_ = false;
     bool depth_has_stencil_ = false;

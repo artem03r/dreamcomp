@@ -13,4 +13,5 @@
 | Inter 4.1 | downloaded at configure time (SHA-256 checked), shipped in `<exe dir>/frontend/fonts/` | SIL OFL 1.1 | Rasmus Andersson; licence shipped as `Inter-LICENSE.txt` |
 | PromptFont 1.10 | downloaded at configure time (SHA-256 checked), shipped in `<exe dir>/frontend/fonts/` | SIL OFL 1.1 | Yukari "Shinmera" Hafner; controller prompt glyphs; licence shipped as `PromptFont-LICENSE.txt` |
 | Vulkan loader | system | Apache-2.0 | |
+| SMAA (`iryoku/smaa`) | `engine/render/src/vk/smaa_luts.h`, `engine/render/shaders/smaa_*.{vert,frag}` | MIT | Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro, Diego Gutierrez; subpixel morphological anti-aliasing lookup tables and shaders |
 | Widescreen values for some titles | port sources | — | facts taken from Flycast's `core/cheats.cpp` table (GPL-2.0), credited at the use site |

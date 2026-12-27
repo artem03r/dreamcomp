@@ -76,6 +76,38 @@ int main(int argc, char** argv) {
     CHECK(texture_pack_dir("", dir) == dir / "textures");
     CHECK(texture_pack_dir("D:/packs/x", dir) == std::filesystem::path("D:/packs/x"));
 
+    // Interpolation gating & clamping.
+    CHECK(fps_choices(false).size() == 1 && fps_choices(false)[0].value == "60");
+    CHECK(fps_choices(true).size() == 3);
+    CHECK(clamp_fps("auto", false) == "60");
+    CHECK(clamp_fps("120", false) == "60");
+    CHECK(clamp_fps("", false) == "60");
+    CHECK(clamp_fps("60", false) == "60");
+    CHECK(clamp_fps("auto", true) == "auto");
+    CHECK(clamp_fps("120", true) == "120");
+    CHECK(clamp_fps("60", true) == "60");
+
+    // Draft round-trip for opt-in enhancement toggles (default false).
+    {
+        Settings s;
+        s.load(file);
+        Draft d(s);
+        CHECK(!d.get_bool("smaa", false));
+        CHECK(!d.get_bool("ssao", false));
+        CHECK(!d.get_bool("hd_ui_upscale", false));
+        d.set("smaa", "true");
+        d.set("ssao", "true");
+        d.set("hd_ui_upscale", "true");
+        CHECK(d.pending("smaa") && d.pending("ssao") && d.pending("hd_ui_upscale"));
+        CHECK(d.apply());
+        CHECK(!d.any_pending());
+        Settings s2;
+        s2.load(file);
+        CHECK(s2.get_bool("smaa", false));
+        CHECK(s2.get_bool("ssao", false));
+        CHECK(s2.get_bool("hd_ui_upscale", false));
+    }
+
     // Mods: enabled first in setting order, then the rest alphabetically; missing names dropped.
     {
         auto m = list_mods(dir / "mods", "gamma, missing ,alpha");

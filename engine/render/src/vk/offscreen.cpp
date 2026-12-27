@@ -26,6 +26,7 @@ bool Offscreen::create(Context& ctx, std::uint32_t width, std::uint32_t height) 
         return false;
     }
     const VkFormat depth_format = pick_depth_format(ctx.physical_device());
+    depth_format_ = depth_format;
     depth_has_stencil_ = format_has_stencil(depth_format);
     VkFormatProperties depth_props{};
     vkGetPhysicalDeviceFormatProperties(ctx.physical_device(), depth_format, &depth_props);
@@ -173,6 +174,7 @@ void Offscreen::destroy() {
     oit_accum_pass_ref_ = VK_NULL_HANDLE;
     oit_resolve_pass_ref_ = VK_NULL_HANDLE;
     depth_sample_view_ = VK_NULL_HANDLE;
+    depth_format_ = VK_FORMAT_UNDEFINED;
     depth_sampleable_ = false;
     depth_has_stencil_ = false;
     fence_ = VK_NULL_HANDLE;
@@ -270,7 +272,137 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
     const VkRect2D scissor{{0, 0}, extent_};
     vkCmdSetViewport(cmd_, 0, 1, &viewport);
     vkCmdSetScissor(cmd_, 0, 1, &scissor);
-    if (run_oit) {
+    const bool want_ssao = renderer.ssao_enabled() && depth_sampleable_ && depth_sample_view_;
+    const bool want_smaa = renderer.smaa_enabled();
+    const bool has_translucent =
+        !frame.lists[static_cast<unsigned>(ListType::Translucent)].empty();
+
+    if (want_ssao) {
+        renderer.draw_opaque_and_modvol(cmd_, frame, geometry, extent_);
+        vkCmdEndRenderPass(cmd_);
+
+        const bool defer_translucent = !run_oit && has_translucent;
+        const float bg_depth = Renderer::compute_ssao_bg_depth(frame);
+        const bool ssao_ran = renderer.post_process().run_ssao(
+            cmd_, colour_.image(), colour_.view(), depth_.image(), depth_.view(),
+            depth_sample_view_, depth_has_stencil_, depth_format_, extent_, bg_depth,
+            defer_translucent);
+
+        if (run_oit) {
+            if (ssao_ran) {
+                VkImageMemoryBarrier db{};
+                db.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                db.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                db.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                db.oldLayout = depth_has_stencil_ ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                                  : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                db.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                db.srcQueueFamilyIndex = db.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                db.image = depth_.image();
+                db.subresourceRange = {
+                    static_cast<VkImageAspectFlags>(
+                        VK_IMAGE_ASPECT_DEPTH_BIT |
+                        (depth_has_stencil_ ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u)),
+                    0, 1, 0, 1};
+                vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                         VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                                     0, 0, nullptr, 0, nullptr, 1, &db);
+            }
+
+            renderer.copy_oit_background(cmd_, colour_.image(), depth_.image(), depth_has_stencil_,
+                                         extent_);
+
+            VkRenderPassBeginInfo accum_bi{};
+            accum_bi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+            accum_bi.renderPass = renderer.oit_accum_pass();
+            accum_bi.framebuffer = oit_accum_fb_;
+            accum_bi.renderArea.extent = extent_;
+            vkCmdBeginRenderPass(cmd_, &accum_bi, VK_SUBPASS_CONTENTS_INLINE);
+            vkCmdSetViewport(cmd_, 0, 1, &viewport);
+            vkCmdSetScissor(cmd_, 0, 1, &scissor);
+            renderer.draw_oit_translucent(cmd_, frame, geometry, extent_, depth_sample_view_);
+            vkCmdEndRenderPass(cmd_);
+
+            renderer.barrier_oit_resolve(cmd_);
+
+            VkRenderPassBeginInfo res_bi{};
+            res_bi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+            res_bi.renderPass = renderer.oit_resolve_pass();
+            res_bi.framebuffer = oit_resolve_fb_;
+            res_bi.renderArea.extent = extent_;
+            vkCmdBeginRenderPass(cmd_, &res_bi, VK_SUBPASS_CONTENTS_INLINE);
+            vkCmdSetViewport(cmd_, 0, 1, &viewport);
+            vkCmdSetScissor(cmd_, 0, 1, &scissor);
+            renderer.draw_oit_resolve(cmd_, extent_);
+            vkCmdEndRenderPass(cmd_);
+        } else if (defer_translucent) {
+            if (ssao_ran) {
+                VkImageMemoryBarrier db{};
+                db.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                db.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                db.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                db.oldLayout = depth_has_stencil_ ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                                  : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                db.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                db.srcQueueFamilyIndex = db.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                db.image = depth_.image();
+                db.subresourceRange = {
+                    static_cast<VkImageAspectFlags>(
+                        VK_IMAGE_ASPECT_DEPTH_BIT |
+                        (depth_has_stencil_ ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u)),
+                    0, 1, 0, 1};
+                vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                         VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                                     0, 0, nullptr, 0, nullptr, 1, &db);
+            } else {
+                VkImageMemoryBarrier cb{};
+                cb.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                cb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+                cb.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+                cb.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                cb.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                cb.srcQueueFamilyIndex = cb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                cb.image = colour_.image();
+                cb.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr,
+                                     0, nullptr, 1, &cb);
+            }
+
+            VkRenderPass tr_pass = renderer.post_process().translucent_pass(depth_format_);
+            VkFramebuffer tr_fb = renderer.post_process().translucent_fb(
+                colour_.view(), depth_.view(), depth_format_, extent_);
+            if (tr_pass && tr_fb) {
+                VkRenderPassBeginInfo tr_bi{};
+                tr_bi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+                tr_bi.renderPass = tr_pass;
+                tr_bi.framebuffer = tr_fb;
+                tr_bi.renderArea.extent = extent_;
+                vkCmdBeginRenderPass(cmd_, &tr_bi, VK_SUBPASS_CONTENTS_INLINE);
+                vkCmdSetViewport(cmd_, 0, 1, &viewport);
+                vkCmdSetScissor(cmd_, 0, 1, &scissor);
+                renderer.draw_translucent_only(cmd_, frame, geometry, extent_);
+                vkCmdEndRenderPass(cmd_);
+            } else {
+                VkImageMemoryBarrier cb{};
+                cb.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                cb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+                cb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                cb.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                cb.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                cb.srcQueueFamilyIndex = cb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                cb.image = colour_.image();
+                cb.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                                     &cb);
+            }
+        }
+    } else if (run_oit) {
         renderer.draw_opaque_and_modvol(cmd_, frame, geometry, extent_);
         vkCmdEndRenderPass(cmd_);
 
@@ -304,6 +436,9 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
         renderer.draw(cmd_, frame, geometry, extent_);
         vkCmdEndRenderPass(cmd_);
     }
+
+    if (want_smaa)
+        renderer.post_process().run_smaa(cmd_, colour_.image(), colour_.view(), extent_);
 
     // The render pass left the colour image as a transfer source, so the copy needs no barrier of
     // its own; the subpass dependency above orders it.

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -137,6 +138,29 @@ constexpr std::uint32_t pcw_offset(std::uint32_t p) {
 constexpr std::uint32_t pcw_shadow(std::uint32_t p) {
     return (p >> 7) & 1u;
 }
+constexpr bool pcw_is_sprite(std::uint32_t p) {
+    return ((p >> 29) & 7u) == 5u;
+}
+bool is_2d_poly(const Frame& frame, const Polygon& p) noexcept {
+    if (pcw_is_sprite(p.pcw))
+        return true;
+    if (p.count == 0)
+        return false;
+    const std::size_t end =
+        std::min(frame.vertices.size(), static_cast<std::size_t>(p.first) + p.count);
+    if (p.first >= end)
+        return false;
+    float z_min = frame.vertices[p.first].z;
+    float z_max = z_min;
+    for (std::size_t i = p.first + 1; i < end; ++i) {
+        const float z = frame.vertices[i].z;
+        if (z < z_min)
+            z_min = z;
+        if (z > z_max)
+            z_max = z;
+    }
+    return z_min == z_max && z_min >= 0.055f;
+}
 // The hardware's eight blend factors. Index 2 and 3 mean "the other colour", which is the
 // destination colour for a source factor and the source colour for a destination factor; the rest
 // are the same on both sides.
@@ -236,12 +260,14 @@ bool Renderer::create(Context& ctx, VkRenderPass render_pass) {
     oit_env_disabled_ = std::getenv("DREAM_NO_OIT") != nullptr;
     if (ctx.caps().fragment_stores_and_atomics && !oit_env_disabled_)
         oit_ready_ = create_oit_objects();
+    post_.init(ctx, pipeline_cache_);
     return true;
 }
 
 void Renderer::set_render_pass(VkRenderPass pass) noexcept {
     render_pass_ = pass;
     for (auto& v : oit_depth_views_) v = VK_NULL_HANDLE;
+    post_.invalidate_external_views();
 }
 
 VkPipeline Renderer::pipeline_for(const PipelineKey& key) {
@@ -302,8 +328,10 @@ VkPipeline Renderer::pipeline_for(const PipelineKey& key) {
     ds.depthWriteEnable = key.depth_write ? VK_TRUE : VK_FALSE;
     ds.depthCompareOp = depth_compare(key.depth_mode);
     if (stencil_ && !key.blend) {
-        // Opaque and punch-through polygons record whether modifier volumes may shade them:
-        // stencil bit 7 = the PCW Shadow bit of the nearest surface (Flycast pipeline.cpp).
+        // Opaque and punch-through polygons record whether modifier volumes may shade them
+        // (stencil bit 7 = PCW Shadow) and whether the pixel belongs to 2D HUD / sprite geometry
+        // (stencil bit 6, used to mask SSAO). Modifier volume passes only touch bits 0..1 and
+        // compare bit 7, so bit 6 stays untouched.
         ds.stencilTestEnable = VK_TRUE;
         VkStencilOpState so{};
         so.failOp = VK_STENCIL_OP_KEEP;
@@ -311,8 +339,8 @@ VkPipeline Renderer::pipeline_for(const PipelineKey& key) {
         so.depthFailOp = VK_STENCIL_OP_KEEP;
         so.compareOp = VK_COMPARE_OP_ALWAYS;
         so.compareMask = 0;
-        so.writeMask = 0x80;
-        so.reference = key.shadow ? 0x80u : 0u;
+        so.writeMask = 0xC0;
+        so.reference = (key.shadow ? 0x80u : 0u) | (key.is_2d ? 0x40u : 0u);
         ds.front = so;
         ds.back = so;
     }
@@ -385,19 +413,51 @@ void Renderer::prepare(VkCommandBuffer upload, const Frame& frame, std::uint32_t
     struct Use {
         std::uint32_t tcw = 0, tsp = 0;
         bool tiled = false;
+        bool used_2d = false;
+        bool used_3d = false;
     };
     std::unordered_map<std::uint64_t, Use> used;
     for (const auto& list : frame.lists)
         for (const Polygon& p : list) {
             if (!pcw_texture(p.pcw))
                 continue;
+            const bool tiled = polygon_tiles(frame, p);
+            const bool p2d = is_2d_poly(frame, p) && !tiled;
             Use& u = used[texture_key(p)];
             u.tcw = p.tcw;
             u.tsp = p.tsp;
-            u.tiled = u.tiled || polygon_tiles(frame, p);
+            u.tiled = u.tiled || tiled;
+            if (p2d)
+                u.used_2d = true;
+            else
+                u.used_3d = true;
         }
     for (const auto& [key, u] : used)
-        frame_sets_[key] = textures_.get(upload, u.tcw, u.tsp, u.tiled, stride_width);
+        frame_sets_[key] =
+            textures_.get(upload, u.tcw, u.tsp, u.tiled, stride_width, u.used_2d && !u.used_3d);
+}
+
+float Renderer::compute_ssao_bg_depth(const Frame& frame) noexcept {
+    const auto& opaque = frame.lists[static_cast<unsigned>(ListType::Opaque)];
+    if (!opaque.empty()) {
+        const Polygon& p = opaque.front();
+        const std::size_t end =
+            std::min(frame.vertices.size(), static_cast<std::size_t>(p.first) + p.count);
+        if (p.first < end && !pcw_is_sprite(p.pcw)) {
+            float z_min = frame.vertices[p.first].z;
+            float z_max = z_min;
+            for (std::size_t i = p.first + 1; i < end; ++i) {
+                const float z = frame.vertices[i].z;
+                if (z < z_min)
+                    z_min = z;
+                if (z > z_max)
+                    z_max = z;
+            }
+            if (z_min == z_max && z_min > 0.0f && z_min <= 0.001f)
+                return std::log2(1.0f + 100000.0f * z_min) / 34.0f;
+        }
+    }
+    return 0.001f;
 }
 
 void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry& geometry,
@@ -408,6 +468,13 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
 void Renderer::draw_opaque_and_modvol(VkCommandBuffer cmd, const Frame& frame,
                                       const FrameGeometry& geometry, VkExtent2D target) {
     draw_impl(cmd, frame, geometry, target, false);
+}
+
+void Renderer::draw_translucent_only(VkCommandBuffer cmd, const Frame& frame,
+                                     const FrameGeometry& geometry, VkExtent2D target) {
+    if (!oit_last_vb_ || frame.lists[static_cast<unsigned>(ListType::Translucent)].empty())
+        return;
+    draw_poly_list(cmd, frame, geometry, target, false, true, oit_last_vb_);
 }
 
 void Renderer::draw_impl(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry& geometry,
@@ -470,14 +537,19 @@ void Renderer::draw_impl(VkCommandBuffer cmd, const Frame& frame, const FrameGeo
         return;
     vertices_.write(staging_.data(), static_cast<std::size_t>(bytes));
 
-    // The guest draws to its own framebuffer size; the window may be any size, and the viewport
-    // the caller set already stretches one to the other.
+    VkBuffer buffer = vertices_.handle();
+    oit_last_vb_ = buffer;
+    draw_poly_list(cmd, frame, geometry, target, true, include_translucent, buffer);
+}
+
+void Renderer::draw_poly_list(VkCommandBuffer cmd, const Frame& frame,
+                              const FrameGeometry& geometry, VkExtent2D target,
+                              bool include_opaque, bool include_translucent, VkBuffer buffer) {
     PushConstants push{};
     push.scale[0] = 2.0f / geometry.width;
     push.scale[1] = 2.0f / geometry.height;
     push.offset[0] = -1.0f - 2.0f * geometry.left / geometry.width;
     push.offset[1] = -1.0f - 2.0f * geometry.top / geometry.height;
-    // Fog colours: RGBA8888 with red in the low byte (fog.h).
     for (int c = 0; c < 4; ++c) {
         push.fog_vert[c] =
             static_cast<float>((geometry.fog.vertex_colour >> (8 * c)) & 0xFFu) / 255.0f;
@@ -486,21 +558,8 @@ void Renderer::draw_impl(VkCommandBuffer cmd, const Frame& frame, const FrameGeo
     const bool fog_off = std::getenv("DREAM_NO_FOG") != nullptr;
 
     const VkDeviceSize zero = 0;
-    VkBuffer buffer = vertices_.handle();
-    oit_last_vb_ = buffer;
     vkCmdBindVertexBuffers(cmd, 0, 1, &buffer, &zero);
 
-    // Opaque geometry only in this step. Punch-through and translucent lists need the alpha test
-    // and the sorted pass, which are steps 4 and 5.
-    // The hardware draws the lists in a fixed order and the game relies on it: opaque geometry
-    // first, then punch-through (opaque with holes, so it can also write depth), then translucent
-    // blended over the result.
-    //
-    // Translucent polygons are sorted back to front per strip. That is the fallback the hardware
-    // does not need: a real PowerVR sorts per pixel, so two translucent surfaces that intersect
-    // come out right and a per-strip sort cannot. Per-pixel sorting is a later refinement
-    // (docs/runtime-render.md); a per-strip sort is what most Dreamcast rendering used for years
-    // and is right for all but intersecting transparency.
     struct Item {
         const Polygon* poly;
         float depth;  // 1/w: larger is nearer
@@ -510,28 +569,24 @@ void Renderer::draw_impl(VkCommandBuffer cmd, const Frame& frame, const FrameGeo
     std::vector<Item> items;
     const auto add_list = [&](ListType list, bool blended, bool alpha_test) {
         for (const Polygon& p : frame.lists[static_cast<unsigned>(list)]) {
-            // Sort key (dreamcomp): the farthest point, as Flycast's sorter uses (minZ): a large
-            // strip reaching toward the camera must not be drawn over what lies in front of
-            // most of it.
             float nearest = 1e30f;
             for (std::uint32_t i = 0; i < p.count; ++i)
                 nearest = std::min(nearest, frame.vertices[p.first + i].z);
             items.push_back({&p, nearest, blended, alpha_test});
         }
     };
-    add_list(ListType::Opaque, false, false);
-    add_list(ListType::PunchThrough, false, true);
+    if (include_opaque) {
+        add_list(ListType::Opaque, false, false);
+        add_list(ListType::PunchThrough, false, true);
+    }
     const std::size_t translucent_start = items.size();
     if (include_translucent) {
         add_list(ListType::Translucent, true, false);
-        // Back to front: the farthest surface has the smallest 1/w and must be drawn first.
         std::stable_sort(items.begin() + static_cast<std::ptrdiff_t>(translucent_start),
                          items.end(),
                          [](const Item& a, const Item& b) { return a.depth < b.depth; });
     }
 
-    // User tile clip (dreamcomp, as Flycast's SetTileClip): mode 2 scissors to the rectangle,
-    // mode 3 discards inside it in the shader. Guest pixels to the target's.
     const float sx = static_cast<float>(target.width) / geometry.width;
     const float sy = static_cast<float>(target.height) / geometry.height;
     const VkRect2D full_scissor{{0, 0}, target};
@@ -551,14 +606,15 @@ void Renderer::draw_impl(VkCommandBuffer cmd, const Frame& frame, const FrameGeo
     };
     const bool clip_off = std::getenv("DREAM_NO_TILE_CLIP") != nullptr;
     VkPipeline bound = VK_NULL_HANDLE;
-    modifier_triangles = 0;
-    bool volumes_drawn = false;
+    if (include_opaque)
+        modifier_triangles = 0;
+    bool volumes_drawn = !include_opaque;
     for (std::size_t index = 0; index < items.size(); ++index) {
         const Item& item = items[index];
         if (!volumes_drawn && index == translucent_start) {
-            // After the opaque and punch-through lists, before the translucent one (Flycast).
-            if (scissor_now.extent.width != target.width || scissor_now.extent.height != target.height ||
-                scissor_now.offset.x != 0 || scissor_now.offset.y != 0) {
+            if (scissor_now.extent.width != target.width ||
+                scissor_now.extent.height != target.height || scissor_now.offset.x != 0 ||
+                scissor_now.offset.y != 0) {
                 vkCmdSetScissor(cmd, 0, 1, &full_scissor);
                 scissor_now = full_scissor;
             }
@@ -569,12 +625,8 @@ void Renderer::draw_impl(VkCommandBuffer cmd, const Frame& frame, const FrameGeo
         const Polygon& p = *item.poly;
         PipelineKey key{};
         key.depth_mode = isp_depth_mode(p.isp) & 7u;
-        // As Flycast (pipeline.cpp): punch-through always GREATER_EQUAL with depth writes;
-        // translucent GREATER_EQUAL when the hardware sorts it.
         if (item.alpha_test || (item.blended && geometry.autosort))
             key.depth_mode = 6u;
-        // A translucent surface tests depth but does not write it: writing would hide surfaces
-        // behind it that still have to be blended in.
         key.depth_write =
             item.alpha_test ? 1u : (item.blended || isp_z_write_disable(p.isp)) ? 0u : 1u;
         key.cull_mode = isp_cull_mode(p.isp) & 3u;
@@ -582,6 +634,7 @@ void Renderer::draw_impl(VkCommandBuffer cmd, const Frame& frame, const FrameGeo
         key.src_blend = tsp_src_instr(p.tsp) & 7u;
         key.dst_blend = tsp_dst_instr(p.tsp) & 7u;
         key.shadow = (stencil_ && !item.blended) ? pcw_shadow(p.pcw) : 0u;
+        key.is_2d = (stencil_ && !item.blended && is_2d_poly(frame, p)) ? 1u : 0u;
         key.padding = 0;
         VkPipeline pipeline = pipeline_for(key);
         if (!pipeline)
@@ -590,8 +643,6 @@ void Renderer::draw_impl(VkCommandBuffer cmd, const Frame& frame, const FrameGeo
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             bound = pipeline;
         }
-        // A polygon whose texture could not be decoded draws untextured rather than not at all:
-        // a flat shape in the right place says more during bring-up than a hole.
         VkDescriptorSet set = VK_NULL_HANDLE;
         if (pcw_texture(p.pcw)) {
             const auto it = frame_sets_.find(texture_key(p));
@@ -610,8 +661,6 @@ void Renderer::draw_impl(VkCommandBuffer cmd, const Frame& frame, const FrameGeo
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1,
                                     &fallback_set_, 0, nullptr);
         }
-        // The offset colour exists only for textured polygons (Flycast reads it inside its texture
-        // block; an untextured header's offset word is unused).
         if (pcw_offset(p.pcw) && pcw_texture(p.pcw))
             push.mode |= 16;
         if (item.alpha_test) {
@@ -638,7 +687,6 @@ void Renderer::draw_impl(VkCommandBuffer cmd, const Frame& frame, const FrameGeo
                 push.clip[3] = static_cast<float>(r.offset.y) + static_cast<float>(r.extent.height);
             }
         }
-        // Fog control in bits 7-8 (2 = none).
         push.mode |= static_cast<std::int32_t>((fog_off ? 2u : (tsp_fog_control(p.tsp) & 3u)) << 7);
         if (item.blended)
             ++blended_polygons;
@@ -1683,7 +1731,7 @@ void Renderer::draw_oit_resolve(VkCommandBuffer cmd, VkExtent2D target) {
 
 namespace {
 constexpr std::uint32_t kCacheMagic = 0x43505244u;  // "DRPC"
-constexpr std::uint32_t kCacheVersion = 1;
+constexpr std::uint32_t kCacheVersion = 2;
 }  // namespace
 
 void Renderer::use_pipeline_cache(const std::string& path) {
@@ -1722,6 +1770,7 @@ void Renderer::use_pipeline_cache(const std::string& path) {
         if (vkCreatePipelineCache(ctx_->device(), &pcci, nullptr, &pipeline_cache_) != VK_SUCCESS)
             pipeline_cache_ = VK_NULL_HANDLE;
     }
+    post_.set_pipeline_cache(pipeline_cache_);
     for (std::uint32_t bits : keys) {
         PipelineKey k{};
         k.depth_mode = bits & 7u;
@@ -1730,6 +1779,8 @@ void Renderer::use_pipeline_cache(const std::string& path) {
         k.src_blend = (bits >> 6) & 7u;
         k.dst_blend = (bits >> 9) & 7u;
         k.blend = (bits >> 12) & 1u;
+        k.shadow = (bits >> 13) & 1u;
+        k.is_2d = (bits >> 14) & 1u;
         if (pipeline_for(k))
             ++prewarmed;
     }
@@ -1771,6 +1822,7 @@ void Renderer::destroy() {
         return;
     vkDeviceWaitIdle(ctx_->device());
     save_pipeline_cache();
+    post_.destroy();
     if (pipeline_cache_) {
         vkDestroyPipelineCache(ctx_->device(), pipeline_cache_, nullptr);
         pipeline_cache_ = VK_NULL_HANDLE;

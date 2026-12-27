@@ -11,6 +11,7 @@
 #include "dream/render/display_list.h"
 #include "dream/render/fog.h"
 #include "dream/render/vk/context.h"
+#include "dream/render/vk/post_process.h"
 #include "dream/render/vk/resources.h"
 #include "dream/render/vk/texture_cache.h"
 
@@ -83,6 +84,16 @@ public:
     void clear_oit(VkCommandBuffer cmd, VkExtent2D target);
     void draw_opaque_and_modvol(VkCommandBuffer cmd, const Frame& frame,
                                 const FrameGeometry& geometry, VkExtent2D target);
+    void draw_translucent_only(VkCommandBuffer cmd, const Frame& frame,
+                               const FrameGeometry& geometry, VkExtent2D target);
+    static float compute_ssao_bg_depth(const Frame& frame) noexcept;
+    void set_smaa(bool on) noexcept { post_.set_smaa(on); }
+    bool smaa_enabled() const noexcept { return post_.smaa_enabled(); }
+    void set_ssao(bool on) noexcept { post_.set_ssao(on); }
+    bool ssao_enabled() const noexcept { return post_.ssao_enabled(); }
+    PostProcess& post_process() noexcept { return post_; }
+    const PostProcess& post_process() const noexcept { return post_; }
+    std::uint64_t post_vram_bytes() const noexcept { return post_.vram_bytes(); }
     void copy_oit_background(VkCommandBuffer cmd, VkImage color_image, VkImage depth_image,
                              bool depth_has_stencil, VkExtent2D target);
     void draw_oit_translucent(VkCommandBuffer cmd, const Frame& frame,
@@ -111,10 +122,11 @@ private:
         std::uint32_t dst_blend : 3;  // TSP DstInstr
         std::uint32_t blend : 1;      // blending on at all (the translucent list)
         std::uint32_t shadow : 1;     // PCW Shadow: modifier volumes darken it (opaque lists)
-        std::uint32_t padding : 18;
+        std::uint32_t is_2d : 1;      // 2D HUD / sprite / constant-Z mask (stencil bit 6)
+        std::uint32_t padding : 17;
         std::uint32_t bits() const noexcept {
             return depth_mode | (depth_write << 3) | (cull_mode << 4) | (src_blend << 6) |
-                   (dst_blend << 9) | (blend << 12) | (shadow << 13);
+                   (dst_blend << 9) | (blend << 12) | (shadow << 13) | (is_2d << 14);
         }
         bool operator==(const PipelineKey& o) const noexcept { return bits() == o.bits(); }
     };
@@ -145,6 +157,9 @@ private:
 
     void draw_impl(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry& geometry,
                    VkExtent2D target, bool include_translucent);
+    void draw_poly_list(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry& geometry,
+                        VkExtent2D target, bool include_opaque, bool include_translucent,
+                        VkBuffer buffer);
     bool create_oit_objects();
     void destroy_oit_targets();
     void destroy_oit_objects();
@@ -198,6 +213,7 @@ private:
     HostBuffer vertex_ring_[kVertexRing];
     unsigned ring_next_ = 0;
     std::vector<float> staging_;  // vertex data in the shader's layout
+    PostProcess post_;
     std::string error_;
 };
 

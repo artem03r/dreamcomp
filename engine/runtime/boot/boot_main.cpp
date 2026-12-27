@@ -602,6 +602,10 @@ struct Live {
         // Palette memory is re-read every render but only invalidates the cache when it has
         // actually changed, which is rare; dropping it every frame would decode every texture
         // every frame.
+        // Sync opt-in enhancement toggles before texture preparation and draw.
+        renderer.set_smaa(want_smaa.load(std::memory_order_relaxed));
+        renderer.set_ssao(want_ssao.load(std::memory_order_relaxed));
+        renderer.textures().set_hd_ui_upscale(want_hd_ui_upscale.load(std::memory_order_relaxed));
         renderer.textures().begin_frame();  // LRU eviction between renders (dreamcomp)
         // Textures the guest has overwritten since the last render are decoded again (dreamcomp;
         // Flycast write-protects texture pages for the same reason). DREAM_NO_VRAM_INVALIDATE=1
@@ -1279,6 +1283,7 @@ struct Live {
     dream::render::vk::Offscreen offscreen;
     // Geometry interpolation (dreamcomp, docs/INTERPOLATION.md): --interpolate.
     bool interpolate = false, pace_interpolation = true, have_prev = false, interp_ready = false;
+    std::atomic<bool> want_smaa{false}, want_ssao{false}, want_hd_ui_upscale{false};
     unsigned scale_ = 1;
     float render_aspect_ = 0.0f, want_render_aspect = 0.0f;
     unsigned want_scale = 0;  // dreamcomp: a scale asked for at run time, 0: none
@@ -1865,6 +1870,9 @@ void usage(const char* argv0, std::FILE* out) {
         "  --texture-pack DIR     replace textures with DIR/**/*_<hash>.png (with --window;\n"
         "                         dreamcomp docs/TEXTURE-PACKS.md)\n"
         "  --dump-textures DIR    write each distinct texture once as DIR/<w>x<h>_<fmt>_<hash>.png\n"
+        "  --smaa                 enable SMAA 1x post-process anti-aliasing (off by default)\n"
+        "  --ssao                 enable screen-space ambient occlusion from depth (off by default)\n"
+        "  --hd-ui-upscale        upscale 2D/UI textures at runtime (off by default)\n"
         "  --flash FILE           a 128 KB console flash image; without it one is synthesised\n"
         "                         Created, blank and formatted, if the path does not exist. A "
         "file\n"
@@ -2067,6 +2075,9 @@ int main(int argc, char** argv) {
     // --texture-pack DIR / --dump-textures DIR (dreamcomp): replacement packs and the dump that
     // authors them, both keyed by the content hash in render/texture_pack.h.
     std::string texture_pack, dump_textures;
+    bool enable_smaa = false;
+    bool enable_ssao = false;
+    bool enable_hd_ui_upscale = false;
     // --rtc-seed N: a fixed console clock, so two runs of the same build do the same thing and can
     // be compared. Any non-zero value will do; the number itself only changes the date a title
     // shows.
@@ -2248,6 +2259,12 @@ int main(int argc, char** argv) {
             texture_pack = argv[++i];
         else if (!std::strcmp(argv[i], "--dump-textures") && i + 1 < argc)
             dump_textures = argv[++i];
+        else if (!std::strcmp(argv[i], "--smaa"))
+            enable_smaa = true;
+        else if (!std::strcmp(argv[i], "--ssao"))
+            enable_ssao = true;
+        else if (!std::strcmp(argv[i], "--hd-ui-upscale"))
+            enable_hd_ui_upscale = true;
         else if (!std::strcmp(argv[i], "--render-aspect") && i + 1 < argc)
             render_aspect = std::strtof(argv[++i], nullptr);
         else if (!std::strcmp(argv[i], "--fullscreen"))
@@ -2297,6 +2314,9 @@ int main(int argc, char** argv) {
     (void)rumble_percent;
     (void)volume_percent;
     (void)writeback;
+    (void)enable_smaa;
+    (void)enable_ssao;
+    (void)enable_hd_ui_upscale;
 #endif
     dream::translator::GameConfig cfg;
     std::string err;
@@ -2671,6 +2691,9 @@ int main(int argc, char** argv) {
         live = std::make_unique<Live>(sys.memory, pvr);
         live->writeback = writeback;
         live->interpolate = interpolate_frames || interpolate_auto;
+        live->want_smaa.store(enable_smaa, std::memory_order_relaxed);
+        live->want_ssao.store(enable_ssao, std::memory_order_relaxed);
+        live->want_hd_ui_upscale.store(enable_hd_ui_upscale, std::memory_order_relaxed);
         live->interpolate_only_above_60 = interpolate_auto && !interpolate_frames;
         live->pace_interpolation = !unthrottled;
         live->sync.enabled = sync_display;
@@ -2758,6 +2781,11 @@ int main(int argc, char** argv) {
             };
             hc.set_render_aspect = [lp](float a) { lp->want_render_aspect = a; };
             hc.set_render_scale = [lp](unsigned sc) { lp->want_scale = std::clamp(sc, 1u, 8u); };
+            hc.set_smaa = [lp](bool on) { lp->want_smaa.store(on, std::memory_order_relaxed); };
+            hc.set_ssao = [lp](bool on) { lp->want_ssao.store(on, std::memory_order_relaxed); };
+            hc.set_hd_ui_upscale = [lp](bool on) {
+                lp->want_hd_ui_upscale.store(on, std::memory_order_relaxed);
+            };
             hc.bindings_path = [lp] { return lp->bindings_path; };
             hc.reload_bindings = [lp] { lp->load_bindings(); };
             hc.set_mouse_to_stick = [lp](bool on) { lp->window.set_mouse_to_stick(on); };
@@ -3593,6 +3621,18 @@ int main(int argc, char** argv) {
                     static_cast<double>(live->renderer.textures().decode_ns) * 1e-6,
                     static_cast<double>(live->renderer.textures().upload_ns) * 1e-6,
                     static_cast<unsigned long long>(live->vram_invalidated));
+        if (live->renderer.smaa_enabled() || live->renderer.ssao_enabled() ||
+            live->renderer.textures().hd_ui_upscale() || live->renderer.textures().upscaled)
+            std::printf(
+                "enhancements: smaa=%s ssao=%s hd_ui=%s (upscaled=%u, post_vram=%.1f MB, "
+                "upscaled_vram=%.1f MB)\n",
+                live->renderer.smaa_enabled() ? "on" : "off",
+                live->renderer.ssao_enabled() ? "on" : "off",
+                live->renderer.textures().hd_ui_upscale() ? "on" : "off",
+                live->renderer.textures().upscaled,
+                static_cast<double>(live->renderer.post_vram_bytes()) / (1024.0 * 1024.0),
+                static_cast<double>(live->renderer.textures().upscaled_vram_bytes) /
+                    (1024.0 * 1024.0));
         if (live->have_frame)
             std::printf("window: last shown %s\n", live->shown.describe().c_str());
         // Vulkan objects are destroyed now rather than at scope exit, while everything they were

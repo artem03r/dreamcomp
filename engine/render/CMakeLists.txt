@@ -17,6 +17,7 @@ add_library(dream_render STATIC
   src/interpolate.cpp
   src/input.cpp
   src/input_menu.cpp
+  src/upscale.cpp
 )
 target_include_directories(dream_render PUBLIC include)
 target_link_libraries(dream_render PUBLIC dream::runtime)
@@ -25,7 +26,7 @@ add_library(dream::render ALIAS dream_render)
 
 # The device-independent half is tested on every runner, with or without a GPU.
 if(DREAM_BUILD_TESTS)
-  add_executable(dream_render_tests tests/test_display_list.cpp tests/test_texture.cpp tests/test_framebuffer.cpp tests/test_tsp.cpp tests/test_background.cpp tests/test_fog.cpp tests/test_overlay.cpp tests/test_input.cpp tests/test_input_menu.cpp tests/test_png.cpp tests/test_texture_pack.cpp ${DREAM_ROOT}/runtime/tests/test_main.cpp)
+  add_executable(dream_render_tests tests/test_display_list.cpp tests/test_texture.cpp tests/test_framebuffer.cpp tests/test_tsp.cpp tests/test_background.cpp tests/test_fog.cpp tests/test_overlay.cpp tests/test_input.cpp tests/test_input_menu.cpp tests/test_png.cpp tests/test_texture_pack.cpp tests/test_upscale.cpp ${DREAM_ROOT}/runtime/tests/test_main.cpp)
   target_link_libraries(dream_render_tests PRIVATE dream::render)
   target_include_directories(dream_render_tests SYSTEM PRIVATE ${DREAM_ROOT}/third_party/doctest)
   dream_target_defaults(dream_render_tests)
@@ -55,7 +56,9 @@ set(_spv_dir ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 file(MAKE_DIRECTORY ${_spv_dir})
 set(_spv_headers)
 foreach(_shader triangle.vert triangle.frag geometry.vert geometry.frag present.vert present.frag
-                modvol.vert modvol.frag geometry_oit.frag oit_resolve.vert oit_resolve.frag)
+                modvol.vert modvol.frag geometry_oit.frag oit_resolve.vert oit_resolve.frag
+                smaa_edge.vert smaa_edge.frag smaa_weights.vert smaa_weights.frag
+                smaa_blend.vert smaa_blend.frag ssao.frag ssao_blur_apply.frag)
   string(REPLACE "." "_" _sym ${_shader})
   set(_out ${_spv_dir}/${_sym}.h)
   # glslc -mfmt=c emits a bare initialiser list; wrap it in a declaration so the header can just
@@ -81,6 +84,7 @@ add_library(dream_render_vk STATIC
   src/vk/renderer.cpp
   src/vk/texture_cache.cpp
   src/vk/offscreen.cpp
+  src/vk/post_process.cpp
   src/vk/present.cpp
   src/vk/dxgi_present.cpp
 )

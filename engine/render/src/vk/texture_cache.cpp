@@ -2,6 +2,7 @@
 #include "dream/render/vk/texture_cache.h"
 
 #include "dream/render/png.h"
+#include "dream/render/upscale.h"
 
 #include <cstdlib>
 #include <algorithm>
@@ -118,7 +119,16 @@ void TextureCache::begin_frame() {
     }
 }
 
+void TextureCache::set_hd_ui_upscale(bool on) {
+    if (on != hd_ui_upscale_) {
+        hd_ui_upscale_ = on;
+        invalidate();
+    }
+}
+
 void TextureCache::invalidate() {
+    upscaled = 0;
+    upscaled_vram_bytes = 0;
     if (!ctx_ || !ctx_->device())
         return;
     vkDeviceWaitIdle(ctx_->device());
@@ -393,7 +403,7 @@ bool TextureCache::upload(VkCommandBuffer cmd, Entry& e, const std::vector<std::
 }
 
 VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::uint32_t tsp,
-                                  bool tiled, std::uint32_t stride_width) {
+                                  bool tiled, std::uint32_t stride_width, bool ui_2d) {
     if (!vram_ || !ctx_)
         return VK_NULL_HANDLE;
     // The size lives in the TSP word, the rest in the TCW; together they identify the texture, and
@@ -406,7 +416,9 @@ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::u
         (static_cast<std::uint64_t>((tsp >> 8) & 0x7FFu) << 7) |
         // Stride width from TEXT_CONTROL (bits 4:0 in 32-texel units) when StrideSelect is set.
         (((tcw >> 25) & 1u) != 0 ? (static_cast<std::uint64_t>((stride_width >> 5) & 0x1Fu) << 18)
-                                 : 0ull);
+                                 : 0ull) |
+        // Keep HD-upscaled 2D UI entries separate from 3D usages of the same texture.
+        ((hd_ui_upscale_ && ui_2d) ? (1ull << 23) : 0ull);
     // Indexed textures: fold in the content of the palette banks they read (dreamcomp), so a
     // palette change selects a different entry instead of invalidating this one.
     {
@@ -517,22 +529,47 @@ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::u
             }
         }
     }
+    std::uint32_t up_scale = 1u;
+    std::vector<std::uint32_t> upscaled_pixels;
+    if (hd_ui_upscale_ && ui_2d && !tiled && !replacement && !rendered_into(e.info) &&
+        !e.info.mipmapped && !e.info.stride && e.info.format != PixelFormat::Yuv422 &&
+        e.info.format != PixelFormat::BumpMap && e.info.width >= 8u && e.info.height >= 8u &&
+        e.info.width <= 512u && e.info.height <= 512u) {
+        up_scale = (std::max(e.info.width, e.info.height) <= 128u) ? 4u : 2u;
+        const std::uint32_t cap = std::min(
+            1024u, ctx_->caps().max_texture_size ? ctx_->caps().max_texture_size : 1024u);
+        while (up_scale > 1u &&
+               (e.info.width * up_scale > cap || e.info.height * up_scale > cap)) {
+            up_scale /= 2u;
+        }
+        if (up_scale > 1u)
+            upscale_ui_rgba(pixels.data(), e.info.width, e.info.height, up_scale, upscaled_pixels);
+    }
+    const std::uint32_t uw = e.info.width * up_scale;
+    const std::uint32_t uh = e.info.height * up_scale;
     const auto t_upload = std::chrono::steady_clock::now();
     const bool uploaded =
         replacement
             ? upload(cmd, e, replacement->pixels, replacement->width, replacement->height)
-            : upload(cmd, e, pixels, e.info.width, e.info.height, mips.empty() ? nullptr : &mips);
+            : (up_scale > 1u
+                   ? upload(cmd, e, upscaled_pixels, uw, uh)
+                   : upload(cmd, e, pixels, e.info.width, e.info.height,
+                            mips.empty() ? nullptr : &mips));
     upload_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                 std::chrono::steady_clock::now() - t_upload)
                                                 .count());
     if (replacement && uploaded)
         ++replacer_.replaced;
+    if (up_scale > 1u && uploaded) {
+        ++upscaled;
+        upscaled_vram_bytes += static_cast<std::uint64_t>(uw) * uh * 4ull;
+    }
     if (!uploaded) {
         ++failed;
         entries_.emplace(key, std::move(e));
         return VK_NULL_HANDLE;
     }
-    e.sampler = sampler_for(tsp, tiled);
+    e.sampler = (up_scale > 1u) ? sampler_for(tsp | (1u << 13), false) : sampler_for(tsp, tiled);
     if (!replacement) {
         e.vram_hash = raw_vram_hash(e.info);
         e.has_vram_hash = true;

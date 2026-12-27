@@ -43,7 +43,8 @@ struct PortInfo {
     bool unlock_all_characters = false;  // true when the port supports non-destructive roster unlock
     bool outline_thickness_option = false;  // true to expose live cel-outline thickness (1x/2x/3x) in Graphics
     bool language_option = false;  // true to expose Language (English / Japanese) selector in General
-    const char* default_fps = "auto";  // default "fps" setting ("auto", "120", or "60")
+    bool allow_interpolation = false;       // true to expose frame-rate interpolation (Auto/120/60) in UI
+    const char* default_fps = "60";         // default "fps" setting ("auto", "120", or "60")
 
     // Widescreen. Called every vblank on the guest thread with the target aspect ratio (4/3 means
     // off: restore the original), so it can re-assert values the game recomputes. `anamorphic`

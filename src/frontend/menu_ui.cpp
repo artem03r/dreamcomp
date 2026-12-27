@@ -718,12 +718,17 @@ std::string MenuUi::tab_general() {
                        "<b>textures/</b> always take priority. Takes effect on next start.",
                        false);
     }
-    s += row_radio("fps", "Frame rate", {{"auto", "Auto"}, {"120", "120"}, {"60", "60"}},
-                   draft_.get("fps", (cfg_.port && cfg_.port->default_fps) ? cfg_.port->default_fps : "auto"),
-                   "<b>Auto</b> blends an in-between frame between the game's frames on displays "
-                   "of 120 Hz or more.<br/><b>120</b>: always blend.<br/><b>60</b>: only the "
-                   "game's own frames.<br/><br/>The game itself always runs at 60.",
-                   false);
+    if (cfg_.port && cfg_.port->allow_interpolation) {
+        s += row_radio("fps", "Frame rate", {{"auto", "Auto"}, {"120", "120"}, {"60", "60"}},
+                       clamp_fps(draft_.get("fps", (cfg_.port && cfg_.port->default_fps)
+                                                       ? cfg_.port->default_fps
+                                                       : "60"),
+                                 true),
+                       "<b>Auto</b> blends an in-between frame between the game's frames on displays "
+                       "of 120 Hz or more.<br/><b>120</b>: always blend.<br/><b>60</b>: only the "
+                       "game's own frames.<br/><br/>The game itself always runs at 60.",
+                       false);
+    }
     s += row_radio("frame_timing", "Frame timing",
                    {{"display", "Match display"}, {"exact", "Exact 59.94 Hz"}},
                    draft_.get("frame_timing", "display") == "exact" ? "exact" : "display",
@@ -1170,6 +1175,20 @@ std::string MenuUi::tab_graphics() {
                        "<b>2x</b> / <b>3x</b> thicken outlines for high internal resolutions.",
                        true);
     }
+    s += row_onoff("smaa", "SMAA anti-aliasing", draft_.get_bool("smaa", false),
+                   "Post-process subpixel morphological anti-aliasing applied to the rendered "
+                   "image. Smooths jagged edges with minimal blur and low GPU cost.",
+                   true);
+    s += row_onoff("ssao", "Ambient occlusion (SSAO)", draft_.get_bool("ssao", false),
+                   "Screen-space ambient occlusion estimated from the rendered depth buffer. "
+                   "Adds subtle contact shading in creases and corners; moderate GPU cost.",
+                   true);
+    s += row_onoff("hd_ui_upscale", "HD UI texture upscaling",
+                   draft_.get_bool("hd_ui_upscale", false),
+                   "Upscales crisp 2D UI and HUD textures at runtime so menus and overlays stay "
+                   "sharp at high internal resolutions. Increases VRAM usage and initial load "
+                   "work.",
+                   true);
     return s;
 }
 
@@ -1300,7 +1319,7 @@ std::string MenuUi::page_panel() {
          "act=\"ask-quit\">Quit Game</div><div id=\"p-close\" class=\"pclose focusable\" "
          "act=\"close\">\xC3\x97</div></div><div id=\"pbody\"" +
          std::string(tab_ == 1 && ctl_view_ == 0 ? " class=\"wide\"" : "") +
-         "><div id=\"prows\">";
+         "><div id=\"prows\"" + std::string(tab_ == 2 ? " class=\"compact\"" : "") + ">";
     switch (tab_) {
     case 0: s += tab_general(); break;
     case 1: s += tab_controls(); break;
@@ -1448,12 +1467,14 @@ void MenuUi::adjust(const std::string& key, int step) {
     } else if (key == "fit") {
         draft_.set("fit", cycle(fit_choices(), draft_.get("fit", "crop"), step));
     } else if (key == "fps") {
-        draft_.set("fps",
-                   cycle(fps_choices(),
-                         draft_.get("fps", (cfg_.port && cfg_.port->default_fps)
-                                               ? cfg_.port->default_fps
-                                               : "auto"),
-                         step));
+        if (!(cfg_.port && cfg_.port->allow_interpolation)) {
+            draft_.set("fps", "60");
+        } else {
+            const std::string def =
+                (cfg_.port && cfg_.port->default_fps) ? cfg_.port->default_fps : "60";
+            draft_.set("fps",
+                       cycle(fps_choices(true), clamp_fps(draft_.get("fps", def), true), step));
+        }
     } else if (key == "frame_timing") {
         draft_.set("frame_timing", cycle({{"display", ""}, {"exact", ""}},
                                          draft_.get("frame_timing", "display"), step));

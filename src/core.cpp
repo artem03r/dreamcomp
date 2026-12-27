@@ -287,6 +287,15 @@ public:
         if (file.empty())
             file = default_config_dir(id) / "settings.ini";
         g_settings.load(file);
+        if (!(g_port && g_port->allow_interpolation)) {
+            const std::string legacy_fps = g_settings.get("fps");
+            if (legacy_fps == "auto" || legacy_fps == "120") {
+                std::printf("dreamcomp: clamping legacy fps=%s to 60 (interpolation disabled)\n",
+                            legacy_fps.c_str());
+                g_settings.set("fps", "60");
+                g_settings.save();
+            }
+        }
 
         if (!has_flag(args, "--config")) {
             // A packaged port keeps its config next to the executable; a build tree one level up.
@@ -320,6 +329,7 @@ public:
                  key == "vertical_camera" || key == "camera_zoom" ||
                  key == "unlock_all_characters" || key == "outline_thickness" ||
                  key == "language" ||
+                 key == "smaa" || key == "ssao" || key == "hd_ui_upscale" ||
                  key == "mic_device" || key == "mic_gain" || key == "mic_mode" ||
                  key == "mic_muted" || key == "mic_ptt_key" || key == "rtc_offset_seconds"))
                 g_settings.set(key, kv.substr(eq + 1));
@@ -350,15 +360,25 @@ public:
         if (g_settings.get_bool("fullscreen", false) && !has_flag(args, "--fullscreen"))
             args.push_back("--fullscreen");
         // Frame rate (docs/INTERPOLATION.md): auto blends a frame between game frames on displays
-        // above 60 Hz; 120 forces it; 60 is the game's own rate only.
-        if (!has_flag(args, "--interpolate") && !has_flag(args, "--interpolate-auto")) {
+        // above 60 Hz; 120 forces it; 60 is the game's own rate only. Only emitted from settings
+        // when the port opts in via PortInfo::allow_interpolation (explicit CLI flags still pass).
+        const bool allow_interp = g_port && g_port->allow_interpolation;
+        if (allow_interp && !has_flag(args, "--interpolate") &&
+            !has_flag(args, "--interpolate-auto")) {
             const std::string fps = g_settings.get(
-                "fps", (g_port && g_port->default_fps) ? g_port->default_fps : "auto");
+                "fps", (g_port && g_port->default_fps) ? g_port->default_fps : "60");
             if (fps == "auto")
                 args.push_back("--interpolate-auto");
             else if (fps == "120")
                 args.push_back("--interpolate");
         }
+        // Opt-in Graphics enhancements (default off).
+        if (g_settings.get_bool("smaa", false) && !has_flag(args, "--smaa"))
+            args.push_back("--smaa");
+        if (g_settings.get_bool("ssao", false) && !has_flag(args, "--ssao"))
+            args.push_back("--ssao");
+        if (g_settings.get_bool("hd_ui_upscale", false) && !has_flag(args, "--hd-ui-upscale"))
+            args.push_back("--hd-ui-upscale");
         // Frame timing (docs/PACING.md): "display" (default) paces the game at the display's
         // rate when it is within 0.5 % of the game's, so a 60 Hz panel never repeats a frame;
         // "exact" keeps the Dreamcast's 59.94 Hz.
@@ -513,6 +533,8 @@ public:
                      "  <settings dir>/mods/<name> (first wins).\n"
                      "  Settings texture_pack=DIR|off and dump_textures=true add --texture-pack\n"
                      "  and --dump-textures (default pack: <settings dir>/textures if present).\n"
+                     "  Settings smaa=true, ssao=true and hd_ui_upscale=true add --smaa, --ssao\n"
+                     "  and --hd-ui-upscale (all off by default).\n"
                      "  Started with no arguments, the launcher opens; Start Game plays in a\n"
                      "  window with the saved settings (disc, scale, memory card).\n",
                      g_settings.file().string().c_str());
@@ -838,6 +860,12 @@ public:
                           100.0f);
         if (hc.set_soft_clip)
             hc.set_soft_clip(g_settings.get("clip", "hard") == "soft");
+        if (hc.set_smaa)
+            hc.set_smaa(g_settings.get_bool("smaa", false));
+        if (hc.set_ssao)
+            hc.set_ssao(g_settings.get_bool("ssao", false));
+        if (hc.set_hd_ui_upscale)
+            hc.set_hd_ui_upscale(g_settings.get_bool("hd_ui_upscale", false));
         // Resolution: the render target is rebuilt at the next vblank (no restart).
         if (hc.set_render_scale)
             hc.set_render_scale(static_cast<unsigned>(std::clamp(g_settings.get_int("scale", 2), 1, 8)));

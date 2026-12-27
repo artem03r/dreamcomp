@@ -115,6 +115,10 @@ struct HostControls {
     // A new resolution multiple (1-8) for the render target, rebuilt at the next vblank like
     // set_render_aspect (dreamcomp: Resolution changes without a restart).
     std::function<void(unsigned)> set_render_scale;
+    // Live post-processing & HD UI texture upscaling toggles (dreamcomp, opt-in off by default).
+    std::function<void(bool)> set_smaa;
+    std::function<void(bool)> set_ssao;
+    std::function<void(bool)> set_hd_ui_upscale;
     // The controller bindings file (dreamcomp): an overlay that edits bindings writes this file,
     // then calls reload_bindings so the game uses them at once.
     std::function<std::string()> bindings_path;
