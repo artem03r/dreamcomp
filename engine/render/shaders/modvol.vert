@@ -12,9 +12,9 @@ layout(push_constant) uniform Push {
 
 layout(location = 0) in vec3 in_pos;
 
-layout(location = 0) out float v_inv_w;
-
 void main() {
-    v_inv_w = in_pos.z;
-    gl_Position = vec4(in_pos.xy * push.scale + push.offset, 0.0, 1.0);
+    const vec2 ndc = in_pos.xy * push.scale + push.offset;
+    const float inv_w = (abs(in_pos.z) < 1e-9) ? 1e-9 : in_pos.z;
+    const float w = 1.0 / inv_w;
+    gl_Position = vec4(ndc * w, 0.0, w);
 }

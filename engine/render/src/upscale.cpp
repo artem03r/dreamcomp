@@ -37,6 +37,12 @@ inline Pixel sample_clamped(const std::uint32_t* src, int w, int h, int x, int y
                       static_cast<std::size_t>(cx)]);
 }
 
+inline int div_round_nearest(std::int64_t num, std::int64_t den) noexcept {
+    if (den <= 0)
+        return 0;
+    return static_cast<int>((num + den / 2) / den);
+}
+
 // Perceptual L1 distance respecting alpha transparency:
 // - Two transparent pixels (a == 0) are treated as identical regardless of garbage RGB.
 // - Opaque vs transparent is treated as maximum contrast so RGB never compares across cutouts.
@@ -55,7 +61,8 @@ inline int pixel_dist(const Pixel& p, const Pixel& q) noexcept {
 // Similarity threshold for clean diagonal step detection (~22/255 average RGB difference).
 constexpr int kSimilarThreshold = 160;
 // Sharp contrast edge-stop threshold for the local edge-tangent filter.
-constexpr float kEdgeStopThreshold = 320.0f;
+constexpr int kEdgeStopThreshold = 320;
+constexpr std::int64_t kEdgeStopScale = kEdgeStopThreshold * kEdgeStopThreshold;
 
 inline bool similar(const Pixel& p, const Pixel& q) noexcept {
     return pixel_dist(p, q) <= kSimilarThreshold;
@@ -70,40 +77,35 @@ bool is_binary_alpha(const std::uint32_t* src, std::size_t count) noexcept {
     return true;
 }
 
-// Premultiplied-alpha weighted average of two pixels (zero RGB bleed from alpha == 0 taps).
-inline std::uint32_t blend_premul(const Pixel& p, float wp, const Pixel& q, float wq,
-                                  bool binary_alpha) noexcept {
-    const float wsum = wp + wq;
-    if (wsum <= 0.0f)
-        return pack(p.r, p.g, p.b, p.a);
-
-    const float af = (wp * static_cast<float>(p.a) + wq * static_cast<float>(q.a)) / wsum;
-    int a_out = static_cast<int>(std::lround(af));
+// Premultiplied-alpha equal-weight average of two pixels (zero RGB bleed from alpha == 0 taps).
+inline std::uint32_t blend_premul_half(const Pixel& p, const Pixel& q,
+                                       bool binary_alpha) noexcept {
+    int a_out = (p.a + q.a + 1) >> 1;
     if (binary_alpha)
         a_out = (a_out >= 128) ? 255 : 0;
 
-    const float pa = wp * static_cast<float>(p.a);
-    const float qa = wq * static_cast<float>(q.a);
-    const float asum = pa + qa;
-    if (asum <= 0.0f)
+    const int asum = p.a + q.a;
+    if (asum <= 0)
         return pack(p.r, p.g, p.b, a_out);
 
-    const float rf = (pa * static_cast<float>(p.r) + qa * static_cast<float>(q.r)) / asum;
-    const float gf = (pa * static_cast<float>(p.g) + qa * static_cast<float>(q.g)) / asum;
-    const float bf = (pa * static_cast<float>(p.b) + qa * static_cast<float>(q.b)) / asum;
-    return pack(static_cast<int>(std::lround(rf)), static_cast<int>(std::lround(gf)),
-                static_cast<int>(std::lround(bf)), a_out);
+    return pack(div_round_nearest(p.a * p.r + q.a * q.r, asum),
+                div_round_nearest(p.a * p.g + q.a * q.g, asum),
+                div_round_nearest(p.a * p.b + q.a * q.b, asum), a_out);
+}
+
+inline std::int64_t edge_stop_scaled(int dist) noexcept {
+    if (dist >= kEdgeStopThreshold)
+        return 0;
+    const std::int64_t t = kEdgeStopThreshold - dist;
+    return t * t;  // in [0, kEdgeStopScale]
 }
 
 inline std::uint32_t filter_quadrant(const std::uint32_t* src, int w, int h, int x, int y,
-                                     int sx, int sy, bool binary_alpha) noexcept {
+                                     int sx, int sy, bool binary_alpha,
+                                     const Pixel& c, const Pixel& h_nb, const Pixel& v_nb,
+                                     const Pixel& d_nb) noexcept {
     const int dx = sx ? 1 : -1;
     const int dy = sy ? 1 : -1;
-
-    const Pixel c = sample_clamped(src, w, h, x, y);
-    const Pixel h_nb = sample_clamped(src, w, h, x + dx, y);
-    const Pixel v_nb = sample_clamped(src, w, h, x, y + dy);
-    const Pixel d_nb = sample_clamped(src, w, h, x + dx, y + dy);
 
     // 1. Clean 45-degree diagonal step detection in the immediate 3x3 neighborhood.
     //    H and V must match each other, differ from C, and not be part of a flat run,
@@ -120,7 +122,7 @@ inline std::uint32_t filter_quadrant(const std::uint32_t* src, int w, int h, int
 
             if (!is_box_corner) {
                 // Reconstruct the H/V diagonal average with premultiplied-alpha weighting.
-                const std::uint32_t hv_packed = blend_premul(h_nb, 1.0f, v_nb, 1.0f, binary_alpha);
+                const std::uint32_t hv_packed = blend_premul_half(h_nb, v_nb, binary_alpha);
                 const Pixel hv = unpack(hv_packed);
 
                 if (binary_alpha) {
@@ -132,10 +134,10 @@ inline std::uint32_t filter_quadrant(const std::uint32_t* src, int w, int h, int
                     if (c.a == 255 && hv.a == 0)
                         return pack(c.r, c.g, c.b, 255);
                     // Both opaque: smoothly blend the diagonal step across the edge.
-                    return blend_premul(c, 0.5f, hv, 0.5f, true);
+                    return blend_premul_half(c, hv, true);
                 }
                 // Smooth alpha (ARGB4444 / Palette8): symmetric anti-aliased diagonal reconstruction.
-                return blend_premul(c, 0.5f, hv, 0.5f, false);
+                return blend_premul_half(c, hv, false);
             }
         }
     }
@@ -146,51 +148,41 @@ inline std::uint32_t filter_quadrant(const std::uint32_t* src, int w, int h, int
         return pack(c.r, c.g, c.b, 0);
 
     // 3. Edge-tangent directional filter strictly clamped to the local 2x2 opaque neighborhood
-    //    [min, max] with sharp contrast edge-stop.
-    const float dh = static_cast<float>(pixel_dist(c, h_nb));
-    const float dv = static_cast<float>(pixel_dist(c, v_nb));
-    const float dd = static_cast<float>(pixel_dist(c, d_nb));
+    //    [min, max] with sharp contrast edge-stop (integer fixed-point).
+    const std::int64_t sh = edge_stop_scaled(pixel_dist(c, h_nb));
+    const std::int64_t sv = edge_stop_scaled(pixel_dist(c, v_nb));
+    const std::int64_t sd =
+        (edge_stop_scaled(pixel_dist(c, d_nb)) * std::min(sh, sv)) / kEdgeStopScale;
 
-    auto edge_stop = [](float dist) noexcept -> float {
-        if (dist >= kEdgeStopThreshold)
-            return 0.0f;
-        const float t = 1.0f - (dist / kEdgeStopThreshold);
-        return t * t;
-    };
-
-    const float sh = edge_stop(dh);
-    const float sv = edge_stop(dv);
-    const float sd = edge_stop(dd) * std::min(sh, sv);
-
-    // Bilinear subpixel weights for quadrant center at (+-0.25, +-0.25).
-    const float ws[4] = {9.0f, 3.0f * sh, 3.0f * sv, 1.0f * sd};
+    // Bilinear subpixel weights for quadrant center at (+-0.25, +-0.25), scaled by kEdgeStopScale.
+    const std::int64_t ws[4] = {9 * kEdgeStopScale, 3 * sh, 3 * sv, sd};
     const Pixel taps[4] = {c, h_nb, v_nb, d_nb};
 
-    float sum_a = 0.0f;
-    float sum_wa = 0.0f;
-    float sum_rgb_w = 0.0f;
-    float sum_r = 0.0f;
-    float sum_g = 0.0f;
-    float sum_b = 0.0f;
+    std::int64_t sum_a = 0;
+    std::int64_t sum_wa = 0;
+    std::int64_t sum_rgb_w = 0;
+    std::int64_t sum_r = 0;
+    std::int64_t sum_g = 0;
+    std::int64_t sum_b = 0;
 
     int min_r = c.r, max_r = c.r;
     int min_g = c.g, max_g = c.g;
     int min_b = c.b, max_b = c.b;
 
     for (int i = 0; i < 4; ++i) {
-        const float w_i = ws[i];
-        if (w_i <= 0.0f)
+        const std::int64_t w_i = ws[i];
+        if (w_i <= 0)
             continue;
         sum_wa += w_i;
-        sum_a += w_i * static_cast<float>(taps[i].a);
+        sum_a += w_i * taps[i].a;
 
         // RGB taps strictly require a > 0 (premultiplied-alpha weighting).
         if (taps[i].a > 0) {
-            const float pa = w_i * static_cast<float>(taps[i].a);
+            const std::int64_t pa = w_i * taps[i].a;
             sum_rgb_w += pa;
-            sum_r += pa * static_cast<float>(taps[i].r);
-            sum_g += pa * static_cast<float>(taps[i].g);
-            sum_b += pa * static_cast<float>(taps[i].b);
+            sum_r += pa * taps[i].r;
+            sum_g += pa * taps[i].g;
+            sum_b += pa * taps[i].b;
             min_r = std::min(min_r, taps[i].r);
             max_r = std::max(max_r, taps[i].r);
             min_g = std::min(min_g, taps[i].g);
@@ -200,13 +192,13 @@ inline std::uint32_t filter_quadrant(const std::uint32_t* src, int w, int h, int
         }
     }
 
-    int out_a = binary_alpha ? c.a : static_cast<int>(std::lround(sum_a / std::max(sum_wa, 1e-6f)));
-    if (sum_rgb_w <= 0.0f)
+    const int out_a = binary_alpha ? c.a : div_round_nearest(sum_a, sum_wa);
+    if (sum_rgb_w <= 0)
         return pack(c.r, c.g, c.b, out_a);
 
-    const int out_r = std::clamp(static_cast<int>(std::lround(sum_r / sum_rgb_w)), min_r, max_r);
-    const int out_g = std::clamp(static_cast<int>(std::lround(sum_g / sum_rgb_w)), min_g, max_g);
-    const int out_b = std::clamp(static_cast<int>(std::lround(sum_b / sum_rgb_w)), min_b, max_b);
+    const int out_r = std::clamp(div_round_nearest(sum_r, sum_rgb_w), min_r, max_r);
+    const int out_g = std::clamp(div_round_nearest(sum_g, sum_rgb_w), min_g, max_g);
+    const int out_b = std::clamp(div_round_nearest(sum_b, sum_rgb_w), min_b, max_b);
     return pack(out_r, out_g, out_b, out_a);
 }
 
@@ -221,14 +213,44 @@ void upscale_2x_pass(const std::uint32_t* src, std::uint32_t w, std::uint32_t h,
     const bool binary_alpha = is_binary_alpha(src, static_cast<std::size_t>(w) * h);
 
     for (int y = 0; y < ih; ++y) {
+        const std::uint32_t* s_m1 = src + static_cast<std::size_t>(y > 0 ? y - 1 : 0) * w;
+        const std::uint32_t* s_0 = src + static_cast<std::size_t>(y) * w;
+        const std::uint32_t* s_p1 = src + static_cast<std::size_t>(y + 1 < ih ? y + 1 : ih - 1) * w;
         std::uint32_t* row0 = dst.data() + static_cast<std::size_t>(y * 2) * dw;
         std::uint32_t* row1 = row0 + dw;
         for (int x = 0; x < iw; ++x) {
+            const int xm = x > 0 ? x - 1 : 0;
+            const int xp = x + 1 < iw ? x + 1 : iw - 1;
+            const std::uint32_t c_u32 = s_0[x];
+            const std::uint32_t l_u32 = s_0[xm];
+            const std::uint32_t r_u32 = s_0[xp];
+            const std::uint32_t u_u32 = s_m1[x];
+            const std::uint32_t d_u32 = s_p1[x];
             const std::size_t ox = static_cast<std::size_t>(x * 2);
-            row0[ox] = filter_quadrant(src, iw, ih, x, y, 0, 0, binary_alpha);
-            row0[ox + 1] = filter_quadrant(src, iw, ih, x, y, 1, 0, binary_alpha);
-            row1[ox] = filter_quadrant(src, iw, ih, x, y, 0, 1, binary_alpha);
-            row1[ox + 1] = filter_quadrant(src, iw, ih, x, y, 1, 1, binary_alpha);
+
+            // Fast path: uniform cardinal cross skips all neighborhood math (covers most UI atlases).
+            if (c_u32 == l_u32 && c_u32 == r_u32 && c_u32 == u_u32 && c_u32 == d_u32) {
+                row0[ox] = c_u32;
+                row0[ox + 1] = c_u32;
+                row1[ox] = c_u32;
+                row1[ox + 1] = c_u32;
+                continue;
+            }
+
+            const Pixel c = unpack(c_u32);
+            const Pixel l = unpack(l_u32);
+            const Pixel r = unpack(r_u32);
+            const Pixel u = unpack(u_u32);
+            const Pixel d = unpack(d_u32);
+            const Pixel ul = unpack(s_m1[xm]);
+            const Pixel ur = unpack(s_m1[xp]);
+            const Pixel dl = unpack(s_p1[xm]);
+            const Pixel dr = unpack(s_p1[xp]);
+
+            row0[ox] = filter_quadrant(src, iw, ih, x, y, 0, 0, binary_alpha, c, l, u, ul);
+            row0[ox + 1] = filter_quadrant(src, iw, ih, x, y, 1, 0, binary_alpha, c, r, u, ur);
+            row1[ox] = filter_quadrant(src, iw, ih, x, y, 0, 1, binary_alpha, c, l, d, dl);
+            row1[ox + 1] = filter_quadrant(src, iw, ih, x, y, 1, 1, binary_alpha, c, r, d, dr);
         }
     }
 }

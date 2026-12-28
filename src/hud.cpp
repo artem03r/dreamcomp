@@ -251,11 +251,14 @@ void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float a
                 continue;
             float x0, x1, y0, y1;
             rect(p, x0, x1, y0, y1);
+            const bool base_eligible = eligible(p, z);
+            const bool is_backdrop = base_eligible && cover[z] > backdrop_area;
             const int m = any_overrides ? overrides.match(0.5f * (x0 + x1), 0.5f * (y0 + y1), texture_word(p),
                                                           x1 - x0 > rule.full_width)
                                         : -1;
             if (m >= 0) {
-                const Anchor a = overrides.items[static_cast<std::size_t>(m)].anchor;
+                const Override& ov = overrides.items[static_cast<std::size_t>(m)];
+                const Anchor a = ov.anchor;
                 if (a == Anchor::Stretch) {
                     if (snapshot) {
                         auto [it, fresh] = stretched.try_emplace(m);
@@ -277,20 +280,26 @@ void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float a
                     }
                     continue;
                 }
-                items.push_back({&p, x0, x1, y0, y1, a, m});
-                continue;
+                const bool wildcard = ov.tcws.empty();
+                const bool wildcard_ok = base_eligible && !is_backdrop &&
+                                         (z >= rule.overlay_z || counts[z] >= rule.min_shared) &&
+                                         (x1 - x0 <= rule.full_width || ov.full);
+                if (!wildcard || wildcard_ok) {
+                    items.push_back({&p, x0, x1, y0, y1, a, m});
+                    continue;
+                }
             }
-            bool hud = eligible(p, z);
+            bool hud = base_eligible;
             if (hud && z < rule.overlay_z && counts[z] < rule.min_shared)
                 hud = false;
-            if (hud && cover[z] > backdrop_area)
+            if (hud && is_backdrop)
                 hud = false;
             if (hud && x1 - x0 > rule.full_width)
                 hud = false;
             if (hud) {
                 items.push_back({&p, x0, x1, y0, y1, Anchor::Auto, -1});
             } else if (snapshot && x1 - x0 >= 2.0f && y1 - y0 >= 2.0f && x1 - x0 <= rule.full_width &&
-                       (x1 - x0) * (y1 - y0) < backdrop_area && !(eligible(p, z) && cover[z] > backdrop_area)) {
+                       (x1 - x0) * (y1 - y0) < backdrop_area && !is_backdrop) {
                 // Offered for adding: flat pieces of a sensible size (not screen-wide strips or
                 // backdrops, which only clutter the editor).
                 Box b;

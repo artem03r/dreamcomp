@@ -327,6 +327,29 @@ int main(int argc, char** argv) {
         CHECK(f.lists[4][0].clip_x0 == 0 && f.lists[4][0].clip_x1 == 128);
     }
 
+    // Wildcard override (empty tcws) must NOT promote ineligible flat 3D polygons (z < polygon_min_z)
+    // into the HUD, while still anchoring eligible 2D polygons and allowing explicit tcw= overrides.
+    {
+        PortInfo::HudRule pr;
+        pr.enabled = true;
+        pr.overlay_z = 0.5f;
+        pr.polygons = true;
+        pr.polygon_min_z = 0.5f;
+        dream::render::Frame f;
+        sprite(f, 100, 350, 140, 380, 0.05f, 0x11111111u, 4);  // ineligible 3D flat-Z polygon
+        sprite(f, 100, 350, 140, 380, 1.0f, 0x22222222u, 4);   // eligible 2D polygon
+        sprite(f, 100, 350, 140, 380, 0.05f, 0x33333333u, 4);  // ineligible, but explicit tcw= match
+        hud::Overrides ov;
+        ov.items.push_back({0, 340, 640, 480, {}, hud::Anchor::Center, false});
+        ov.items.push_back({0, 340, 640, 480, {0x33333333u}, hud::Anchor::Center, false});
+        hud::Stats st;
+        hud::correct(f, pr, aspect, true, true, ov, nullptr, st);
+        CHECK(st.corrected == 2);
+        CHECK(near(left_x(f, 0), 100.0f));
+        CHECK(near(left_x(f, 1), 320 + (100 - 320) * k));
+        CHECK(near(left_x(f, 2), 320 + (100 - 320) * k));
+    }
+
     if (g_fail)
         std::fprintf(stderr, "%d check(s) failed\n", g_fail);
     else

@@ -311,6 +311,24 @@ bool decode_texture(const TextureInfo& info, const std::uint8_t* vram, std::size
         const u32 shift = per_entry == 16u ? 4u : per_entry == 8u ? 3u : 2u;
         if (!in_range(indices, w * h / per_entry))
             return false;
+        if (!info.indexed() && info.format != PixelFormat::Yuv422) {
+            u32 cb[256][4];
+            for (u32 i = 0; i < 256u; ++i) {
+                const u8* entry = vram + codebook + i * 8u;
+                for (u32 k = 0; k < 4u; ++k)
+                    cb[i][k] = unpack_16(info.format, read16(entry + k * 2u));
+            }
+            const u8* idx_base = vram + indices;
+            for (u32 y = 0; y < h; ++y) {
+                const u32 y_t = ty[y];
+                u32* dst_row = out.data() + static_cast<std::size_t>(y) * w;
+                for (u32 x = 0; x < w; ++x) {
+                    const u32 t = tx[x] | y_t;
+                    dst_row[x] = cb[idx_base[t >> 2]][t & 3u];
+                }
+            }
+            return true;
+        }
         std::vector<u16> words;
         if (!info.indexed())
             words.resize(static_cast<std::size_t>(w) * h);
