@@ -1902,8 +1902,9 @@ void usage(const char* argv0, std::FILE* out) {
         "Reproducing a run:\n"
         "  --rtc-seed N           fix the console clock so two runs do the same thing\n"
         "  --rtc-offset S         signed seconds offset added to the host clock (ignored with --rtc-seed)\n"
-        "  --press B@F[,B@F...]   hold a button for 8 frames from frame F (a b c x y z start\n"
-        "                         up down left right lt rt), to get past screens that wait for input\n"
+        "  --press B@F[:N][,...]  hold a button for 8 (or N) frames from frame F: a b c x y z\n"
+        "                         start up down left right lt rt, and sl sr su sd for the analog\n"
+        "                         stick; to get past screens that wait for input\n"
         "\n"
         "Reporting what happened:\n"
         "  --report FILE          write the end-of-run report to a file as well as stdout\n"
@@ -2635,6 +2636,9 @@ int main(int argc, char** argv) {
         std::uint16_t bit;
         std::uint8_t lt;
         std::uint8_t rt;
+        std::int8_t sx = 0;  // analog stick: -1 left/up, +1 right/down (sl sr su sd)
+        std::int8_t sy = 0;
+        std::uint64_t len = 8;  // frames held: NAME@FRAME:LEN overrides the default 8
     };
     std::vector<ScriptedPress> scripted;
     {
@@ -2656,18 +2660,28 @@ int main(int argc, char** argv) {
             if (at == std::string::npos)
                 continue;
             const std::string name = one.substr(0, at);
-            const std::uint64_t frame = std::strtoull(one.c_str() + at + 1, nullptr, 0);
+            char* after = nullptr;
+            const std::uint64_t frame = std::strtoull(one.c_str() + at + 1, &after, 0);
+            std::uint64_t len = 8;
+            if (after && *after == ':')
+                len = std::max<std::uint64_t>(1, std::strtoull(after + 1, nullptr, 0));
             if (name == "lt") {
-                scripted.push_back({frame, 0, 0xFFu, 0});
+                scripted.push_back({frame, 0, 0xFFu, 0, 0, 0, len});
                 continue;
             }
             if (name == "rt") {
-                scripted.push_back({frame, 0, 0, 0xFFu});
+                scripted.push_back({frame, 0, 0, 0xFFu, 0, 0, len});
+                continue;
+            }
+            if (name == "sl" || name == "sr" || name == "su" || name == "sd") {
+                const std::int8_t sx = name == "sl" ? -1 : name == "sr" ? 1 : 0;
+                const std::int8_t sy = name == "su" ? -1 : name == "sd" ? 1 : 0;
+                scripted.push_back({frame, 0, 0, 0, sx, sy, len});
                 continue;
             }
             for (const auto& n : kNames)
                 if (name == n.name)
-                    scripted.push_back({frame, n.bit, 0, 0});
+                    scripted.push_back({frame, n.bit, 0, 0, 0, 0, len});
         }
     }
     sys.spg.on_vblank_out = [&] {
@@ -2676,16 +2690,21 @@ int main(int argc, char** argv) {
             const std::uint64_t f = sys.spg.frames();
             std::uint16_t held = 0;
             std::uint8_t lt = 0, rt = 0;
+            int sx = 0, sy = 0;
             for (const auto& s : scripted) {
-                if (f >= s.start && f < s.start + 8) {
+                if (f >= s.start && f < s.start + s.len) {
                     held |= s.bit;
                     lt = std::max(lt, s.lt);
                     rt = std::max(rt, s.rt);
+                    sx += s.sx;
+                    sy += s.sy;
                 }
             }
             pad_ptr->state.buttons = static_cast<std::uint16_t>(0xFFFFu & ~held);
             pad_ptr->state.ltrigger = lt;
             pad_ptr->state.rtrigger = rt;
+            pad_ptr->state.joy_x = sx < 0 ? 0x00u : sx > 0 ? 0xFFu : 0x80u;
+            pad_ptr->state.joy_y = sy < 0 ? 0x00u : sy > 0 ? 0xFFu : 0x80u;
         }
         maple.vblank();
     };
@@ -2917,7 +2936,8 @@ int main(int argc, char** argv) {
                 const bool scripted_active =
                     !scripted.empty() &&
                     (pad_ptr->state.buttons != 0xFFFFu || pad_ptr->state.ltrigger != 0u ||
-                     pad_ptr->state.rtrigger != 0u);
+                     pad_ptr->state.rtrigger != 0u || pad_ptr->state.joy_x != 0x80u ||
+                     pad_ptr->state.joy_y != 0x80u);
                 if (!scripted_active)
                     live->read_controls(pad_ptr->state, 0);
                 sync_ports(live->window.players());
