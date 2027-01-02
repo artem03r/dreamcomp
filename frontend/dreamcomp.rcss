@@ -887,6 +887,7 @@ body.ingame #shade { background-color: rgba(8, 7, 6, 130); }
 }
 #modal {
 	position: absolute;
+	box-sizing: border-box;
 	left: 28%;
 	top: 32%;
 	width: 44%;
