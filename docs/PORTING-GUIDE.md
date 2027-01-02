@@ -50,7 +50,8 @@ python tools/dc.py shots ports/<slug> --at 120,300,600,900,1200 --press start@60
 ```
 
 Look at `shots/sheet.png`. Scripted input: `--press a@1200,start@900,...` (buttons: a b c x y z
-start up down left right; each held 8 frames).
+start up down left right, lt rt, and sl sr su sd for the analog stick; each held 8 frames, or N with
+`name@frame:N`).
 
 ## 4. Get it right
 
