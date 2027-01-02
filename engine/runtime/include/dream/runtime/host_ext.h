@@ -120,8 +120,9 @@ struct HostControls {
     std::function<void(unsigned)> set_render_scale;
     // Live post-processing & HD UI texture upscaling toggles (dreamcomp, opt-in off by default).
     std::function<void(bool)> set_smaa;
-    std::function<void(bool)> set_ssao;
+    std::function<void(int)> set_ssao;           // 0=off, 1=light, 2=medium, 3=high
     std::function<void(bool)> set_hd_ui_upscale;
+    std::function<void(bool)> set_show_fps;      // minimal zero-readback top-left FPS badge
     // The controller bindings file (dreamcomp): an overlay that edits bindings writes this file,
     // then calls reload_bindings so the game uses them at once.
     std::function<std::string()> bindings_path;

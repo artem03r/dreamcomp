@@ -30,9 +30,11 @@ struct SsaoPush {
     float inv_full_size[2];
     float inv_half_size[2];
     float bg_depth;
-    float pad;
+    float intensity;
+    float min_ao;
+    float radius_scale;
 };
-static_assert(sizeof(SsaoPush) == 32, "SsaoPush must match SSAO shaders");
+static_assert(sizeof(SsaoPush) == 40, "SsaoPush must match SSAO shaders");
 
 VkShaderModule make_module(VkDevice dev, const std::uint32_t* code, std::size_t bytes) {
     VkShaderModuleCreateInfo ci{};
@@ -1313,7 +1315,7 @@ bool PostProcess::run_ssao(VkCommandBuffer cmd, VkImage colour_image, VkImageVie
                            VkImageView depth_sample_view, bool depth_has_stencil,
                            VkFormat depth_format, VkExtent2D extent, float bg_depth,
                            bool leave_colour_attachment) {
-    if (!ssao_enabled_ || !depth_sample_view ||
+    if (ssao_level_ <= 0 || !depth_sample_view ||
         !ensure_ssao_objects(depth_format, depth_has_stencil) || !ensure_ssao_targets(extent)) {
         return false;
     }
@@ -1357,13 +1359,28 @@ bool PostProcess::run_ssao(VkCommandBuffer cmd, VkImage colour_image, VkImageVie
                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 
+    // SSAO preset curves (1=Light matches original ON baseline, 2=Medium, 3=High).
+    float ao_intensity = 1.30f;
+    float ao_min = 0.48f;
+    float ao_radius = 1.00f;
+    if (ssao_level_ == 2) {
+        ao_intensity = 1.85f;
+        ao_min = 0.34f;
+        ao_radius = 1.25f;
+    } else if (ssao_level_ >= 3) {
+        ao_intensity = 2.45f;
+        ao_min = 0.22f;
+        ao_radius = 1.50f;
+    }
     const SsaoPush push{
         {static_cast<float>(extent.width), static_cast<float>(extent.height)},
         {1.0f / static_cast<float>(extent.width), 1.0f / static_cast<float>(extent.height)},
         {1.0f / static_cast<float>(ssao_half_extent_.width),
          1.0f / static_cast<float>(ssao_half_extent_.height)},
         bg_depth,
-        0.0f};
+        ao_intensity,
+        ao_min,
+        ao_radius};
 
     // Pass 1: half-res SSAO -> ssao_raw_.
     const VkViewport half_vp{0.0f, 0.0f, static_cast<float>(ssao_half_extent_.width),

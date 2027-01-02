@@ -1,6 +1,7 @@
 #include "launcher_model.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -57,6 +58,118 @@ bool Draft::apply() {
     return s_.save();
 }
 
+// ---- RecompLauncher handshake --------------------------------------------------------------
+
+RecompLauncherInfo detect_recomplauncher_env() {
+    RecompLauncherInfo info;
+    if (const char* rl = std::getenv("RECOMPLAUNCHER"); rl && *rl && *rl != '0')
+        info.present = true;
+    if (const char* v = std::getenv("RECOMPLAUNCHER_VERSION"); v && *v)
+        info.version = v;
+    if (const char* m = std::getenv("RECOMPLAUNCHER_MODE"); m && *m) {
+        std::string mode = m;
+        std::transform(mode.begin(), mode.end(), mode.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        info.big_picture = (mode == "bigpicture" || mode == "big_picture" || mode == "fullscreen");
+    }
+    if (const char* p = std::getenv("RECOMPLAUNCHER_PAD"); p && *p) {
+        std::string pad = p;
+        std::transform(pad.begin(), pad.end(), pad.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (pad.find("ps") != std::string::npos || pad.find("play") != std::string::npos ||
+            pad.find("dual") != std::string::npos)
+            info.pad_style = "playstation";
+        else if (pad.find("xbox") != std::string::npos || pad.find("xinput") != std::string::npos)
+            info.pad_style = "xbox";
+    }
+    return info;
+}
+
+// ---- SSAO ----------------------------------------------------------------------------------
+
+std::string normalize_ssao(const std::string& raw) {
+    std::string v = raw;
+    std::transform(v.begin(), v.end(), v.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (v == "true" || v == "1" || v == "on" || v == "yes" || v == "light")
+        return "light";
+    if (v == "2" || v == "medium" || v == "med")
+        return "medium";
+    if (v == "3" || v == "high")
+        return "high";
+    return "off";
+}
+
+int ssao_level_int(const std::string& raw) {
+    const std::string n = normalize_ssao(raw);
+    if (n == "light")
+        return 1;
+    if (n == "medium")
+        return 2;
+    if (n == "high")
+        return 3;
+    return 0;
+}
+
+std::vector<Choice> ssao_choices() {
+    return {{"off", "Off"}, {"light", "Light"}, {"medium", "Medium"}, {"high", "High"}};
+}
+
+// ---- visual presets ------------------------------------------------------------------------
+
+const std::vector<VisualPreset>& visual_presets() {
+    static const std::vector<VisualPreset> kPresets = {
+        {"classic_dc",
+         "Classic Dreamcast",
+         "Native 1x  |  4:3  |  Stock Post-FX",
+         "Faithful 640\xC3\x97" "480 internal resolution with original 4:3 framing, "
+         "SMAA off, SSAO off, and original Dreamcast UI textures.",
+         1, false, false, "off", false},
+        {"balanced",
+         "Balanced",
+         "Sharp 2x  |  16:9  |  SMAA + Light SSAO",
+         "Crisp 2x internal resolution (1280\xC3\x97" "960 base), expanded widescreen "
+         "framing, SMAA 1x edge smoothing, and subtle Light ambient occlusion.",
+         2, true, true, "light", false},
+        {"crisp_1440p",
+         "Crisp 1440p",
+         "High 4x  |  16:9  |  SMAA + Med SSAO + HD UI",
+         "High-clarity PC target: 4x internal resolution (1440p+ class), expanded widescreen, "
+         "SMAA 1x, Medium ambient occlusion, and runtime HD 2D/UI texture upscaling.",
+         4, true, true, "medium", true},
+    };
+    return kPresets;
+}
+
+void apply_visual_preset(Draft& draft, const std::string& preset_id, bool widescreen) {
+    for (const auto& p : visual_presets()) {
+        if (preset_id != p.id)
+            continue;
+        draft.set("scale", std::to_string(p.scale));
+        draft.set("aspect", (widescreen && p.expanded) ? "expanded" : "original");
+        draft.set("smaa", p.smaa ? "true" : "false");
+        draft.set("ssao", p.ssao);
+        draft.set("hd_ui_upscale", p.hd_ui_upscale ? "true" : "false");
+        return;
+    }
+}
+
+std::string detect_active_preset(const Draft& draft, bool widescreen) {
+    const int scale = std::clamp(draft.get_int("scale", 2), 1, 8);
+    const std::string aspect = draft.get("aspect", "expanded");
+    const bool expanded = widescreen && (aspect != "original" && aspect != "4:3");
+    const bool smaa = draft.get_bool("smaa", false);
+    const std::string ssao = normalize_ssao(draft.get("ssao", "off"));
+    const bool hd_ui = draft.get_bool("hd_ui_upscale", false);
+    for (const auto& p : visual_presets()) {
+        const bool p_exp = widescreen && p.expanded;
+        if (scale == p.scale && expanded == p_exp && smaa == p.smaa && ssao == p.ssao &&
+            hd_ui == p.hd_ui_upscale)
+            return p.id;
+    }
+    return {};
+}
+
 // ---- options ---------------------------------------------------------------------------------
 
 float parse_aspect(const std::string& s) {
@@ -91,8 +204,10 @@ std::vector<Choice> aspect_choices(bool widescreen, float max_aspect) {
 
 std::vector<Choice> fps_choices(bool allow_interpolation) {
     if (!allow_interpolation)
-        return {{"60", "60  (original)"}};
-    return {{"auto", "Auto"}, {"120", "120"}, {"60", "60  (original)"}};
+        return {{"60", "Native (Recommended)"}};
+    return {{"60", "Native (Recommended)"},
+            {"auto", "Auto (Experimental, may flicker)"},
+            {"120", "120 FPS (Experimental, may flicker)"}};
 }
 
 std::string clamp_fps(const std::string& fps, bool allow_interpolation) {

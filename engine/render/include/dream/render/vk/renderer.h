@@ -90,6 +90,8 @@ public:
     void set_smaa(bool on) noexcept { post_.set_smaa(on); }
     bool smaa_enabled() const noexcept { return post_.smaa_enabled(); }
     void set_ssao(bool on) noexcept { post_.set_ssao(on); }
+    void set_ssao_level(int level) noexcept { post_.set_ssao_level(level); }
+    int ssao_level() const noexcept { return post_.ssao_level(); }
     bool ssao_enabled() const noexcept { return post_.ssao_enabled(); }
     PostProcess& post_process() noexcept { return post_; }
     const PostProcess& post_process() const noexcept { return post_; }

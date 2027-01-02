@@ -553,6 +553,11 @@ struct Live {
             error = mic_presenter.error();
             return false;
         }
+        fps_presenter.overlay_layer = true;  // dreamcomp: minimal zero-readback top-left FPS pill
+        if (!fps_presenter.create(window.context(), window.render_pass())) {
+            error = fps_presenter.error();
+            return false;
+        }
         // dreamcomp: pipelines from earlier runs, created now rather than mid-game.
         // DREAM_NO_PIPELINE_CACHE=1 starts cold, for measuring.
         if (!std::getenv("DREAM_NO_PIPELINE_CACHE")) {
@@ -604,7 +609,7 @@ struct Live {
         // every frame.
         // Sync opt-in enhancement toggles before texture preparation and draw.
         renderer.set_smaa(want_smaa.load(std::memory_order_relaxed));
-        renderer.set_ssao(want_ssao.load(std::memory_order_relaxed));
+        renderer.set_ssao_level(want_ssao.load(std::memory_order_relaxed));
         renderer.textures().set_hd_ui_upscale(want_hd_ui_upscale.load(std::memory_order_relaxed));
         renderer.textures().begin_frame();  // LRU eviction between renders (dreamcomp)
         // Textures the guest has overwritten since the last render are decoded again (dreamcomp;
@@ -831,8 +836,7 @@ struct Live {
             }
         }
         const bool cpu_overlay = overlay_vis && !overlay_px;
-        const bool direct =
-            from_renderer && !offscreen.readback && !show_fps && !menu.is_open() && !cpu_overlay;
+        const bool direct = from_renderer && !offscreen.readback && !menu.is_open() && !cpu_overlay;
         const std::uint32_t* source =
             direct ? nullptr : (from_renderer ? offscreen.pixels() : pixels.data());
         // Composited into the frame as it is handed to the GPU, so it costs no extra copy of the
@@ -848,8 +852,6 @@ struct Live {
             overlay_frame.assign(source, source + static_cast<std::size_t>(shown.width) *
                                                       shown.height);
             std::uint32_t* px = overlay_frame.data();
-            if (show_fps)
-                draw_counter(px, shown.width, shown.height);
             for (auto* e : overlays)
                 if (e->overlay_visible())
                     e->draw_overlay(px, shown.width, shown.height, window.extent().width,
@@ -857,12 +859,9 @@ struct Live {
             if (menu.is_open())
                 menu.draw(px, shown.width, shown.width, shown.height, window.devices());
             presenter.upload(cmd, px, shown.width, shown.height);
-        } else if (show_fps || menu.is_open())
+        } else if (menu.is_open())
             presenter.upload(cmd, source, shown.width, shown.height,
                              [this](std::uint32_t* px, std::uint32_t w, std::uint32_t h) {
-                                 if (show_fps)
-                                     draw_counter(px, w, h);
-                                 // Last, so the screen sits over the counter rather than under it.
                                  if (menu.is_open())
                                      menu.draw(px, w, w, h, window.devices());
                              });
@@ -872,6 +871,17 @@ struct Live {
         if (overlay_px && overlay_dirty) {
             overlay_presenter.upload(cmd, overlay_px, overlay_w, overlay_h);
             overlay_dirty = false;
+        }
+        // Minimal zero-readback top-left FPS pill ("60 FPS"): re-uploaded only when integer FPS
+        // changes; 0 FPS cost and zero draw call when disabled.
+        const bool draw_fps_badge = show_fps && !overlay_up && !menu.is_open();
+        if (draw_fps_badge) {
+            const int fps_int = std::max(0, static_cast<int>(fps_shown + 0.5));
+            if (fps_int != fps_badge_key) {
+                fps_badge_key = fps_int;
+                render_fps_badge(fps_int);
+                fps_presenter.upload(cmd, fps_badge_px.data(), fps_badge_w, kFpsBadgeH);
+            }
         }
         // Subtle corner HUD mic indicator (zero CPU readback of game frame, ~12 KB upload only on
         // discrete state/bar changes). Hidden while the full menu overlay or binding screen is up.
@@ -915,6 +925,20 @@ struct Live {
             presenter.draw(cmd, window.extent());
         if (overlay_px)
             overlay_presenter.draw(cmd, window.extent());
+        if (draw_fps_badge && fps_badge_key >= 0 && fps_badge_w > 0) {
+            const std::uint32_t ext_w = window.extent().width;
+            const std::uint32_t ext_h = window.extent().height;
+            const std::uint32_t bw = std::min(fps_badge_w, ext_w);
+            const std::uint32_t bh = std::min(kFpsBadgeH, ext_h);
+            const std::int32_t bx = 6;
+            const std::int32_t by = 6;
+            const VkViewport fvp{static_cast<float>(bx), static_cast<float>(by),
+                                 static_cast<float>(bw), static_cast<float>(bh), 0.0f, 1.0f};
+            const VkRect2D fsc{{bx, by}, {bw, bh}};
+            vkCmdSetViewport(cmd, 0, 1, &fvp);
+            vkCmdSetScissor(cmd, 0, 1, &fsc);
+            fps_presenter.draw(cmd, {bw, bh});
+        }
         if (draw_mic_badge && mic_badge_key != -1) {
             const std::uint32_t ext_w = window.extent().width;
             const std::uint32_t ext_h = window.extent().height;
@@ -937,6 +961,7 @@ struct Live {
         if (window.pressed(dream::render::vk::Control::ToggleFps)) {
             show_fps = !show_fps;
             fps_mark = {};  // start the next average fresh rather than from whenever it last ran
+            fps_badge_key = -1;
         }
         if (window.pressed(dream::render::vk::Control::Screenshot))
             screenshot();
@@ -1284,7 +1309,8 @@ struct Live {
     dream::render::vk::Offscreen offscreen;
     // Geometry interpolation (dreamcomp, docs/INTERPOLATION.md): --interpolate.
     bool interpolate = false, pace_interpolation = true, have_prev = false, interp_ready = false;
-    std::atomic<bool> want_smaa{false}, want_ssao{false}, want_hd_ui_upscale{false};
+    std::atomic<bool> want_smaa{false}, want_hd_ui_upscale{false};
+    std::atomic<int> want_ssao{0};  // 0=off, 1=light, 2=medium, 3=high
     unsigned scale_ = 1;
     float render_aspect_ = 0.0f, want_render_aspect = 0.0f;
     unsigned want_scale = 0;  // dreamcomp: a scale asked for at run time, 0: none
@@ -1302,6 +1328,58 @@ struct Live {
     dream::render::vk::Presenter presenter;
     dream::render::vk::Presenter overlay_presenter;  // dreamcomp: the in-game menu layer
     dream::render::vk::Presenter mic_presenter;      // dreamcomp: corner mic indicator pill
+    dream::render::vk::Presenter fps_presenter;      // dreamcomp: minimal top-left FPS badge pill
+    static constexpr std::uint32_t kFpsBadgeH = 26;
+    std::uint32_t fps_badge_w = 0;
+    int fps_badge_key = -1;
+    std::vector<std::uint32_t> fps_badge_px;
+    // Builds a minimal warm-neutral premultiplied-RGBA pill showing ONLY "<N> FPS" (zero color
+    // shifting, zero %, 1px dark drop shadow over subtle dark pill).
+    void render_fps_badge(int fps_int) {
+        char text[24];
+        std::snprintf(text, sizeof text, "%d FPS", fps_int);
+        const unsigned scale = 2;
+        const std::uint32_t tw = dream::render::text_width(text, scale);
+        const std::uint32_t th = dream::render::text_height(scale);
+        const std::uint32_t pad_x = 8u;
+        const std::uint32_t w = std::max(64u, tw + pad_x * 2u - scale);
+        fps_badge_w = w;
+        fps_badge_px.assign(static_cast<std::size_t>(w) * kFpsBadgeH, 0u);
+        auto pm = [](std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a) -> std::uint32_t {
+            const std::uint32_t pr = (static_cast<std::uint32_t>(r) * a + 127u) / 255u;
+            const std::uint32_t pg = (static_cast<std::uint32_t>(g) * a + 127u) / 255u;
+            const std::uint32_t pb = (static_cast<std::uint32_t>(b) * a + 127u) / 255u;
+            return pr | (pg << 8) | (pb << 16) | (static_cast<std::uint32_t>(a) << 24);
+        };
+        const std::uint32_t bg = pm(12, 12, 14, 168);
+        const float rad = 5.0f;
+        for (std::uint32_t y = 0; y < kFpsBadgeH; ++y) {
+            for (std::uint32_t x = 0; x < w; ++x) {
+                const float fx = static_cast<float>(x) + 0.5f;
+                const float fy = static_cast<float>(y) + 0.5f;
+                const float cx = std::clamp(fx, rad, static_cast<float>(w) - rad);
+                const float cy = std::clamp(fy, rad, static_cast<float>(kFpsBadgeH) - rad);
+                const float dx = fx - cx;
+                const float dy = fy - cy;
+                if (dx * dx + dy * dy <= rad * rad)
+                    fps_badge_px[y * w + x] = bg;
+            }
+        }
+        const int tx = static_cast<int>(pad_x);
+        const int ty = static_cast<int>((kFpsBadgeH > th ? kFpsBadgeH - th : 0u) / 2u) + 1;
+        // 1px dark drop shadow, then constant crisp warm-neutral text (#F0ECE3).
+        dream::render::TextStyle shadow_style;
+        shadow_style.fg = pm(11, 10, 8, 220);
+        shadow_style.bg = 0u;
+        shadow_style.scale = scale;
+        dream::render::draw_text(fps_badge_px.data(), w, w, kFpsBadgeH, tx + 1, ty + 1, text,
+                                 shadow_style);
+        dream::render::TextStyle fg_style;
+        fg_style.fg = pm(240, 236, 227, 255);
+        fg_style.bg = 0u;
+        fg_style.scale = scale;
+        dream::render::draw_text(fps_badge_px.data(), w, w, kFpsBadgeH, tx, ty, text, fg_style);
+    }
     static constexpr std::uint32_t kMicBadgeW = 92, kMicBadgeH = 26;
     bool mic_badge_enabled = false;
     bool mic_badge_muted = false;
@@ -1878,7 +1956,7 @@ void usage(const char* argv0, std::FILE* out) {
         "                         dreamcomp docs/TEXTURE-PACKS.md)\n"
         "  --dump-textures DIR    write each distinct texture once as DIR/<w>x<h>_<fmt>_<hash>.png\n"
         "  --smaa                 enable SMAA 1x post-process anti-aliasing (off by default)\n"
-        "  --ssao                 enable screen-space ambient occlusion from depth (off by default)\n"
+        "  --ssao[=LEVEL]         screen-space ambient occlusion: off, light (default), medium, high\n"
         "  --hd-ui-upscale        upscale 2D/UI textures at runtime (off by default)\n"
         "  --flash FILE           a 128 KB console flash image; without it one is synthesised\n"
         "                         Created, blank and formatted, if the path does not exist. A "
@@ -2083,7 +2161,7 @@ int main(int argc, char** argv) {
     // authors them, both keyed by the content hash in render/texture_pack.h.
     std::string texture_pack, dump_textures;
     bool enable_smaa = false;
-    bool enable_ssao = false;
+    int enable_ssao_level = 0;  // 0=off, 1=light, 2=medium, 3=high
     bool enable_hd_ui_upscale = false;
     // --rtc-seed N: a fixed console clock, so two runs of the same build do the same thing and can
     // be compared. Any non-zero value will do; the number itself only changes the date a title
@@ -2269,7 +2347,19 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--smaa"))
             enable_smaa = true;
         else if (!std::strcmp(argv[i], "--ssao"))
-            enable_ssao = true;
+            enable_ssao_level = 1;
+        else if (!std::strncmp(argv[i], "--ssao=", 7)) {
+            const char* lv = argv[i] + 7;
+            if (!std::strcmp(lv, "light") || !std::strcmp(lv, "1") || !std::strcmp(lv, "on") ||
+                !std::strcmp(lv, "true"))
+                enable_ssao_level = 1;
+            else if (!std::strcmp(lv, "medium") || !std::strcmp(lv, "2"))
+                enable_ssao_level = 2;
+            else if (!std::strcmp(lv, "high") || !std::strcmp(lv, "3"))
+                enable_ssao_level = 3;
+            else
+                enable_ssao_level = 0;
+        }
         else if (!std::strcmp(argv[i], "--hd-ui-upscale"))
             enable_hd_ui_upscale = true;
         else if (!std::strcmp(argv[i], "--render-aspect") && i + 1 < argc)
@@ -2322,7 +2412,7 @@ int main(int argc, char** argv) {
     (void)volume_percent;
     (void)writeback;
     (void)enable_smaa;
-    (void)enable_ssao;
+    (void)enable_ssao_level;
     (void)enable_hd_ui_upscale;
 #endif
     dream::translator::GameConfig cfg;
@@ -2699,7 +2789,7 @@ int main(int argc, char** argv) {
         live->writeback = writeback;
         live->interpolate = interpolate_frames || interpolate_auto;
         live->want_smaa.store(enable_smaa, std::memory_order_relaxed);
-        live->want_ssao.store(enable_ssao, std::memory_order_relaxed);
+        live->want_ssao.store(enable_ssao_level, std::memory_order_relaxed);
         live->want_hd_ui_upscale.store(enable_hd_ui_upscale, std::memory_order_relaxed);
         live->interpolate_only_above_60 = interpolate_auto && !interpolate_frames;
         live->pace_interpolation = !unthrottled;
@@ -2789,9 +2879,16 @@ int main(int argc, char** argv) {
             hc.set_render_aspect = [lp](float a) { lp->want_render_aspect = a; };
             hc.set_render_scale = [lp](unsigned sc) { lp->want_scale = std::clamp(sc, 1u, 8u); };
             hc.set_smaa = [lp](bool on) { lp->want_smaa.store(on, std::memory_order_relaxed); };
-            hc.set_ssao = [lp](bool on) { lp->want_ssao.store(on, std::memory_order_relaxed); };
+            hc.set_ssao = [lp](int lv) {
+                lp->want_ssao.store(std::clamp(lv, 0, 3), std::memory_order_relaxed);
+            };
             hc.set_hd_ui_upscale = [lp](bool on) {
                 lp->want_hd_ui_upscale.store(on, std::memory_order_relaxed);
+            };
+            hc.set_show_fps = [lp](bool on) {
+                lp->show_fps = on;
+                if (on)
+                    lp->fps_mark = {};
             };
             hc.bindings_path = [lp] { return lp->bindings_path; };
             hc.reload_bindings = [lp] { lp->load_bindings(); };
@@ -3629,17 +3726,20 @@ int main(int argc, char** argv) {
                     static_cast<double>(live->renderer.textures().upload_ns) * 1e-6,
                     static_cast<unsigned long long>(live->vram_invalidated));
         if (live->renderer.smaa_enabled() || live->renderer.ssao_enabled() ||
-            live->renderer.textures().hd_ui_upscale() || live->renderer.textures().upscaled)
+            live->renderer.textures().hd_ui_upscale() || live->renderer.textures().upscaled) {
+            static const char* kSsaoNames[] = {"off", "light", "medium", "high"};
+            const int slv = std::clamp(live->renderer.ssao_level(), 0, 3);
             std::printf(
                 "enhancements: smaa=%s ssao=%s hd_ui=%s (upscaled=%u, post_vram=%.1f MB, "
                 "upscaled_vram=%.1f MB)\n",
                 live->renderer.smaa_enabled() ? "on" : "off",
-                live->renderer.ssao_enabled() ? "on" : "off",
+                kSsaoNames[slv],
                 live->renderer.textures().hd_ui_upscale() ? "on" : "off",
                 live->renderer.textures().upscaled,
                 static_cast<double>(live->renderer.post_vram_bytes()) / (1024.0 * 1024.0),
                 static_cast<double>(live->renderer.textures().upscaled_vram_bytes) /
                     (1024.0 * 1024.0));
+        }
         if (live->have_frame)
             std::printf("window: last shown %s\n", live->shown.describe().c_str());
         // Vulkan objects are destroyed now rather than at scope exit, while everything they were

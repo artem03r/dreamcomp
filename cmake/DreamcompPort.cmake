@@ -92,6 +92,10 @@ struct PortIcon {
       COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:${id}_boot>
               $<TARGET_FILE_DIR:${id}_boot>
       COMMAND_EXPAND_LISTS VERBATIM)
+  elseif(UNIX AND NOT APPLE)
+    set_target_properties(${id}_boot PROPERTIES
+      BUILD_RPATH "$ORIGIN"
+      INSTALL_RPATH "$ORIGIN")
   endif()
   if(TARGET dreamcomp_frontend)
     target_link_libraries(${id}_boot PRIVATE dreamcomp_frontend)

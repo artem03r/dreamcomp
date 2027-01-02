@@ -38,6 +38,7 @@ enum class Mode { Pregame, InGame };
 
 struct UiHost {
     std::function<void()> pick_disc;      // Pregame: open the file dialog (result: disc_picked)
+    std::function<void()> pick_mod_zip;   // Open *.zip dialog for Mods tab (result: mod_zip_picked)
     std::function<void()> start;          // Pregame: Start Game
     std::function<void()> close_panel;    // InGame: the panel was closed (X, Esc, B, Select)
     std::function<void()> exit_game;      // quit the program
@@ -69,6 +70,8 @@ public:
     static std::vector<std::string> all_screens();
     std::string screen_name() const;
     void open_panel(const std::string& tab = {});  // empty: the last tab used
+    void open_quit_modal();                      // InGame: ESC opens diegetic QUIT GAME? modal
+    void mod_zip_picked(const std::string& path);
     // The page itself, hidden while the HUD editor (F1) shares the overlay.
     void set_visible(bool on);
     bool panel_open() const noexcept { return panel_; }
@@ -117,6 +120,9 @@ private:
     std::string page_launcher() const;
     std::string page_panel();
     std::string page_modal() const;
+    std::string tab_presets();
+    std::string tab_display();
+    std::string tab_interface();
     std::string tab_general();
     std::string tab_controls();
     std::string tab_graphics();
@@ -198,6 +204,7 @@ private:
         bool confirm_rtc_reset = false;  // backward clock jump warning
     };
     bool modal_open_ = false;
+    bool quit_only_ = false;  // InGame ESC opened quit modal directly without options panel
     Modal modal_;
 
     DiscCheck disc_;
@@ -227,6 +234,8 @@ private:
 
     std::string toast_;
     std::uint64_t toast_until_ = 0;
+    std::string hovered_preset_id_;
+    RecompLauncherInfo rl_info_;
     std::string ra_user_;
     std::string ra_pass_;
     std::string ra_digest_;

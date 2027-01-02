@@ -8,7 +8,9 @@ layout(push_constant) uniform Push {
     vec2 inv_full_size;
     vec2 inv_half_size;
     float bg_depth;
-    float pad;
+    float intensity;
+    float min_ao;
+    float radius_scale;
 }
 push;
 

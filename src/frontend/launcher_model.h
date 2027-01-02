@@ -44,6 +44,37 @@ struct Choice {
     std::string value, label;
 };
 
+// ---- RecompLauncher handshake --------------------------------------------------------------
+struct RecompLauncherInfo {
+    bool present = false;
+    std::string version;
+    bool big_picture = false;
+    std::string pad_style;  // "xbox", "playstation", or ""
+};
+RecompLauncherInfo detect_recomplauncher_env();
+
+// ---- SSAO preset normalization -------------------------------------------------------------
+// Maps legacy booleans ("true", "on", "1", "yes") to "light" for backward compatibility.
+std::string normalize_ssao(const std::string& raw);
+int ssao_level_int(const std::string& raw);  // 0=off, 1=light, 2=medium, 3=high
+std::vector<Choice> ssao_choices();
+
+// ---- visual presets ------------------------------------------------------------------------
+struct VisualPreset {
+    const char* id;
+    const char* label;
+    const char* summary;
+    const char* description;
+    int scale;
+    bool expanded;
+    bool smaa;
+    const char* ssao;
+    bool hd_ui_upscale;
+};
+const std::vector<VisualPreset>& visual_presets();
+void apply_visual_preset(Draft& draft, const std::string& preset_id, bool widescreen);
+std::string detect_active_preset(const Draft& draft, bool widescreen);
+
 // Internal resolution: "2× — 1280×960" for scale 2 at 4:3; wider targets (anamorphic widescreen)
 // get the engine's wider render target.
 std::string scale_label(int scale, float aspect, bool anamorphic);

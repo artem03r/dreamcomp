@@ -17,14 +17,25 @@
 #include <atomic>
 #include <mutex>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #include "dream/render/display_list.h"
 #include "dream/runtime/host_ext.h"
@@ -296,8 +307,14 @@ public:
         // Launcher flags are dreamcomp's alone: take them out before the engine parses.
         const bool want_launcher = has_flag(args, "--launcher");
         const char* env_nl = std::getenv("DREAMCOMP_NO_LAUNCHER");
+        const char* env_rl = std::getenv("RECOMPLAUNCHER");
+        const bool from_rl = env_rl && *env_rl && *env_rl != '0';
         const bool no_launcher =
             has_flag(args, "--no-launcher") || (env_nl && *env_nl && *env_nl != '0');
+        bool shift_held = false;
+#ifdef _WIN32
+        shift_held = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+#endif
         const std::string shot = flag_value(args, "--launcher-screenshot");
         std::string shot_tab = flag_value(args, "--launcher-screen");
         if (shot_tab.empty())
@@ -351,7 +368,9 @@ public:
             disc_path_ = pre_disc.empty() ? std::filesystem::path() : std::filesystem::u8path(pre_disc);
             ra::configure(sanitize_ra_product(), sanitize_ra_version(), config_dir_, disc_path_);
         }
-        if (!shot.empty() || (play && !no_launcher))
+        const bool skip_launcher =
+            !want_launcher && (from_rl || (g_settings.get_bool("skip_launcher", false) && !shift_held));
+        if (!shot.empty() || (play && !no_launcher && !skip_launcher))
             run_launcher(args, shot, shot_tab, shot_size);
         // `--set` is parsed after this, but the texture keys decide which engine flags to add
         // here, so those two are applied now. parse_arg sets them again to the same value, and a
@@ -370,6 +389,7 @@ public:
                  key == "unlock_all_characters" || key == "outline_thickness" ||
                  key == "language" ||
                  key == "smaa" || key == "ssao" || key == "hd_ui_upscale" ||
+                 key == "show_fps" || key == "skip_launcher" ||
                  key == "retroachievements" ||
                  key == "mic_device" || key == "mic_gain" || key == "mic_mode" ||
                  key == "mic_muted" || key == "mic_ptt_key" || key == "rtc_offset_seconds"))
@@ -416,18 +436,32 @@ public:
         // Opt-in Graphics enhancements (default off).
         if (g_settings.get_bool("smaa", false) && !has_flag(args, "--smaa"))
             args.push_back("--smaa");
-        if (g_settings.get_bool("ssao", false) && !has_flag(args, "--ssao"))
-            args.push_back("--ssao");
+        if (!has_flag(args, "--ssao")) {
+            std::string sv = g_settings.get("ssao", "off");
+            std::transform(sv.begin(), sv.end(), sv.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (sv == "true" || sv == "1" || sv == "on" || sv == "yes" || sv == "light")
+                args.push_back("--ssao=light");
+            else if (sv == "2" || sv == "medium" || sv == "med")
+                args.push_back("--ssao=medium");
+            else if (sv == "3" || sv == "high")
+                args.push_back("--ssao=high");
+        }
         if (g_settings.get_bool("hd_ui_upscale", false) && !has_flag(args, "--hd-ui-upscale"))
             args.push_back("--hd-ui-upscale");
-        // Frame timing (docs/PACING.md): "display" (default) paces the game at the display's
-        // rate when it is within 0.5 % of the game's, so a 60 Hz panel never repeats a frame;
-        // "exact" keeps the Dreamcast's 59.94 Hz.
-        if (g_settings.get("frame_timing", "display") != "exact" && !has_flag(args, "--sync-display"))
+        if (g_settings.get_bool("show_fps", false) && !has_flag(args, "--fps"))
+            args.push_back("--fps");
+        // Frame timing (docs/PACING.md): "display" paces at the display's rate when within 0.5 %
+        // of 59.94 Hz; "exact" keeps the Dreamcast's 59.94 Hz (better on high-Hz/VRR displays).
+        const std::string def_ft =
+            (g_port && g_port->default_frame_timing) ? g_port->default_frame_timing : "display";
+        if (g_settings.get("frame_timing", def_ft) != "exact" && !has_flag(args, "--sync-display"))
             args.push_back("--sync-display");
         // Latency (docs/PACING.md): "low" presents through DXGI on Windows (about 13 ms less where
-        // every frame is finished in time); "standard" (default) through the Vulkan swapchain.
-        if (g_settings.get("latency", "standard") == "low" && !has_flag(args, "--present-path")) {
+        // every frame is finished in time); "standard" through the Vulkan swapchain.
+        const std::string def_lat =
+            (g_port && g_port->default_latency) ? g_port->default_latency : "standard";
+        if (g_settings.get("latency", def_lat) == "low" && !has_flag(args, "--present-path")) {
             args.push_back("--present-path");
             args.push_back("dxgi");
         }
@@ -921,10 +955,23 @@ public:
             hc.set_soft_clip(g_settings.get("clip", "hard") == "soft");
         if (hc.set_smaa)
             hc.set_smaa(g_settings.get_bool("smaa", false));
-        if (hc.set_ssao)
-            hc.set_ssao(g_settings.get_bool("ssao", false));
+        if (hc.set_ssao) {
+            std::string sv = g_settings.get("ssao", "off");
+            std::transform(sv.begin(), sv.end(), sv.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            int lv = 0;
+            if (sv == "true" || sv == "1" || sv == "on" || sv == "yes" || sv == "light")
+                lv = 1;
+            else if (sv == "2" || sv == "medium" || sv == "med")
+                lv = 2;
+            else if (sv == "3" || sv == "high")
+                lv = 3;
+            hc.set_ssao(lv);
+        }
         if (hc.set_hd_ui_upscale)
             hc.set_hd_ui_upscale(g_settings.get_bool("hd_ui_upscale", false));
+        if (hc.set_show_fps)
+            hc.set_show_fps(g_settings.get_bool("show_fps", false));
         ra::set_hold(g_port && g_port->unlock_all_characters &&
                      g_settings.get_bool("unlock_all_characters", false));
         ra::set_enabled(g_settings.get_bool("retroachievements", false));

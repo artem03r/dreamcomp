@@ -12,6 +12,18 @@
 #include <ctime>
 #include <fstream>
 #include <sstream>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 #include "RmlUi_Platform_SDL.h"
 #include "dream/render/vk/window.h"
@@ -25,15 +37,25 @@ namespace dreamcomp::frontend {
 
 namespace {
 
-constexpr const char* kTabs[][2] = {{"general", "General"},
-                                    {"controls", "Controls"},
-                                    {"graphics", "Graphics"},
-                                    {"sound", "Sound"},
-                                    {"mods", "Mods"},
-                                    {"achievements", "Achievements"}};
-constexpr int kTabCount = 6;
-constexpr int kTabMods = 4;
-constexpr int kTabAchievements = 5;
+constexpr const char* kTabs[][2] = {{"presets", "PRESETS"},
+                                    {"display", "DISPLAY"},
+                                    {"graphics", "GRAPHICS"},
+                                    {"interface", "INTERFACE"},
+                                    {"gameplay", "GAMEPLAY"},
+                                    {"sound", "SOUND"},
+                                    {"controls", "CONTROLS"},
+                                    {"mods", "MODS"},
+                                    {"achievements", "ACHIEVEMENTS"}};
+constexpr int kTabCount = 9;
+constexpr int kTabPresets = 0;
+constexpr int kTabDisplay = 1;
+constexpr int kTabGraphics = 2;
+constexpr int kTabInterface = 3;
+constexpr int kTabGameplay = 4;
+constexpr int kTabSound = 5;
+constexpr int kTabControls = 6;
+constexpr int kTabMods = 7;
+constexpr int kTabAchievements = 8;
 
 // PromptFont code points, the same table RecompFrontend uses (recompinput/src/input_types.cpp):
 // Xbox-style face buttons, whatever the pad.
@@ -301,6 +323,7 @@ MenuUi::MenuUi(const UiConfig& cfg, Mode mode, UiHost host)
         game_error_ = "the game's configuration file was not found next to the executable";
     }
     panel_ = mode_ == Mode::InGame;
+    rl_info_ = detect_recomplauncher_env();
 }
 
 MenuUi::~MenuUi() {
@@ -409,7 +432,7 @@ void MenuUi::show(const std::string& screen) {
     modal_open_ = false;
     if (screen.rfind("settings", 0) == 0) {
         const auto slash = screen.find('/');
-        open_panel(slash == std::string::npos ? std::string("general") : screen.substr(slash + 1));
+        open_panel(slash == std::string::npos ? std::string("presets") : screen.substr(slash + 1));
     } else if (mode_ == Mode::Pregame) {
         panel_ = false;
         focus_first_ = true;
@@ -418,10 +441,13 @@ void MenuUi::show(const std::string& screen) {
 }
 
 void MenuUi::open_panel(const std::string& tab) {
+    quit_only_ = false;
+    modal_open_ = false;
+    const std::string mapped = (tab == "general") ? std::string("gameplay") : tab;
     const auto tabs = visible_tabs();
     bool found = false;
     for (int idx : tabs) {
-        if (tab == kTabs[idx][0]) {
+        if (mapped == kTabs[idx][0]) {
             tab_ = idx;
             found = true;
             break;
@@ -440,6 +466,15 @@ void MenuUi::open_panel(const std::string& tab) {
     }
     panel_ = true;
     focus_first_ = true;
+    dirty_ = true;
+}
+
+void MenuUi::open_quit_modal() {
+    panel_ = false;
+    quit_only_ = true;
+    modal_open_ = true;
+    modal_ = {"QUIT GAME?", "Any unsaved progress will be lost.", "", true, false};
+    want_focus_ = "modal-cancel";
     dirty_ = true;
 }
 
@@ -530,8 +565,9 @@ bool MenuUi::playable() const { return !verifying_ && disc_playable(disc_) && ga
 
 std::string MenuUi::name_html(const std::string& key, const std::string& name, bool live) const {
     std::string s = esc(name);
-    if (mode_ == Mode::InGame && !live)
-        s += "<span class=\"badge\">Next start</span>";
+    if (mode_ == Mode::InGame)
+        s += live ? "<span class=\"badge badge-live\">LIVE</span>"
+                  : "<span class=\"badge badge-restart\">RESTART</span>";
     (void)key;
     return s;
 }
@@ -633,7 +669,7 @@ float MenuUi::draft_aspect() const {
     return draft_expanded() ? std::min(16.0f / 9.0f, cfg_.port->max_aspect) : 4.0f / 3.0f;
 }
 
-bool MenuUi::tab_has_settings(int tab) const { return tab != 1; }
+bool MenuUi::tab_has_settings(int tab) const { return tab != kTabControls && tab != kTabPresets; }
 
 // ---- pages ------------------------------------------------------------------------------------------
 
@@ -651,51 +687,172 @@ std::string MenuUi::page_launcher() const {
         if (!game_.region.empty())
             sub += (sub.empty() ? "" : kDot) + game_.region;
     }
-    s += "<div id=\"launcher\"><div id=\"l-title\">" + esc(title()) + "</div><div id=\"l-sub\">" +
-         esc(sub) + "</div><div id=\"lmenu\">";
+    const char* card_title = (cfg_.port && cfg_.port->theme.landing_card_title)
+                                 ? cfg_.port->theme.landing_card_title
+                                 : "FIELD LEDGER";
+    const char* build_title = (cfg_.port && cfg_.port->theme.build_card_title)
+                                  ? cfg_.port->theme.build_card_title
+                                  : "BUILD LEDGER";
     const bool ready = playable();
-    s += std::string("<div id=\"l-start\" class=\"litem focusable\" act=\"") +
-         (ready ? "start" : "load") + "\">" + (ready ? "Start Game" : "Load Game") + "</div>";
-    s += "<div id=\"l-controls\" class=\"litem focusable\" act=\"panel:controls\">Controls</div>";
-    s += "<div id=\"l-settings\" class=\"litem focusable\" act=\"panel:general\">Settings</div>";
-    if (show_mods())
-        s += "<div id=\"l-mods\" class=\"litem focusable\" act=\"panel:mods\">Mods</div>";
-    s += "<div id=\"l-quit\" class=\"litem focusable\" act=\"exit\">Quit</div></div>";
+    const bool skip_on = draft_.get_bool("skip_launcher", false);
 
-    // The disc, discreetly, under the list.
+    // The disc status line.
     std::string cls, text;
     const std::string shown = disc_.path.empty() ? cfg_.settings->get("disc") : disc_.path;
     const std::string file =
         shown.empty() ? std::string() : u8(std::filesystem::u8path(shown).filename());
     if (!game_ok_) {
         cls = "bad";
-        text = std::string(kCross) + "  This build cannot start: " + game_error_;
+        text = std::string(kCross) + "  " + game_error_;
     } else if (verifying_) {
         text = "Checking disc" + std::string(kEllipsis);
     } else if (dialog_open_) {
-        text = "Choose your disc image" + std::string(kEllipsis);
+        text = "Choose disc image" + std::string(kEllipsis);
     } else if (disc_playable(disc_)) {
         cls = "ok";
-        text = std::string(kCheck) + "  " + file + "  \xE2\x80\x94  verified";
+        text = (game_ok_ && !game_.product.empty() ? game_.product + " Verified" : file + " Verified");
     } else if (disc_.status == DiscStatus::None) {
-        text = "Load Game: choose an image of your own disc (.cue, .gdi or .chd)";
+        text = "Drop or select disc (.cue / .gdi / .chd)";
     } else {
         cls = "bad";
-        text = std::string(kCross) + "  " + file + "  \xE2\x80\x94  " +
-               (disc_.status == DiscStatus::WrongRevision ? "wrong release or revision"
-                                                          : "cannot be read");
+        text = std::string(kCross) + "  " +
+               (disc_.status == DiscStatus::WrongRevision ? "Wrong release / revision"
+                                                          : "Unreadable image");
     }
-    s += "<div id=\"l-disc\" class=\"" + cls + "\">" + esc(text) + "</div></div>";
+
+    // Top title banner.
+    s += "<div id=\"l-hero-header\"><div id=\"l-title\">" + esc(title()) +
+         "</div><div id=\"l-sub\">" + esc(sub) + "</div></div>";
+
+    // Left diegetic menu card.
+    s += "<div id=\"launcher\"><div id=\"l-card-title\">" + esc(card_title) +
+         "</div><div id=\"l-disc\" class=\"" + cls + "\">" + esc(text) +
+         "</div><div id=\"lmenu\">";
+    s += std::string("<div id=\"l-start\" class=\"litem focusable\" act=\"") +
+         (ready ? "start" : "load") + "\">" + (ready ? "Play" : "Install Disc") + "</div>";
+    s += "<div id=\"l-options\" class=\"litem focusable\" act=\"panel:presets\">Options</div>";
+    s += "<div id=\"l-quit\" class=\"litem focusable\" act=\"exit\">Quit</div></div>";
+    s += std::string("<div id=\"l-skip-row\" class=\"lskip focusable\" act=\"toggle-skip-launcher\">"
+                     "<span class=\"lskip-label\">Skip Launcher (hold Shift to open)</span>"
+                     "<span class=\"lcheck") +
+         (skip_on ? " on" : "") + "\">" + (skip_on ? kCheck : "") + "</span></div>";
     if (ready)
         s += "<div id=\"l-change\" class=\"focusable\" act=\"load\">Change disc" +
              std::string(kEllipsis) + "</div>";
-    s += "<div id=\"version\">" + esc(cfg_.version) + "</div>";
-    s += "<div id=\"l-hints\">";
-    if (!pads_.empty())
-        s += glyph(kGlyphA) + hint("Select");
-    else
-        s += glyph(kGlyphEnter) + hint("Select");
-    s += "</div>";
+    s += "<div id=\"l-disclaimer\">Clean-room PC recompilation. Supply your own legal " +
+         esc(game_ok_ && !game_.product.empty() ? game_.product : std::string("Dreamcast")) +
+         " disc dump. Zero copyrighted assets are bundled.</div></div>";
+
+    // Bottom-right Build Ledger card.
+    const int scale = std::clamp(draft_.get_int("scale", 2), 1, 8);
+    const std::string aspect = draft_expanded() ? "16:9" : "4:3";
+    int active_mods = 0;
+    if (show_mods()) {
+        for (const auto& m : list_mods(config_dir_ / "mods", draft_.get("mods")))
+            if (m.enabled)
+                ++active_mods;
+    }
+    s += "<div id=\"build-card\"><div id=\"bc-title\">" + esc(build_title) +
+         "</div><div id=\"bc-line1\">" + esc(cfg_.version) + "  \xE2\x80\xA2  " +
+         std::to_string(scale) + "x " + aspect + "  \xE2\x80\xA2  Vulkan</div>"
+         "<div id=\"bc-line2\">Disc: " +
+         (ready ? std::string("Ready") : std::string("Required")) +
+         (show_mods() ? "  \xE2\x80\xA2  Mods Active: " + std::to_string(active_mods)
+                      : std::string()) +
+         "</div><div id=\"bc-line3\">Drop disc to re-verify  \xE2\x80\xA2  F1 in-game</div></div>";
+    return s;
+}
+
+std::string MenuUi::tab_presets() {
+    const bool ws = cfg_.port && cfg_.port->widescreen;
+    const std::string active = detect_active_preset(draft_, ws);
+    const char* in_use = (cfg_.port && cfg_.port->theme.stamp_in_use)
+                             ? cfg_.port->theme.stamp_in_use
+                             : "IN USE";
+    const char* use_this = (cfg_.port && cfg_.port->theme.stamp_use_this)
+                               ? cfg_.port->theme.stamp_use_this
+                               : "USE THIS";
+    std::string s = "<div class=\"psection\">VISUAL PRESETS</div>";
+    for (const auto& p : visual_presets()) {
+        const bool is_active = (active == p.id);
+        const std::string id = std::string("preset-") + p.id;
+        descs_[id] = {p.label, p.description, true};
+        s += "<div id=\"" + id + "\" class=\"preset-row focusable" +
+             (is_active ? " active" : "") + "\" act=\"apply-preset:" + p.id +
+             "\"><div class=\"preset-info\"><div class=\"preset-title\">" + esc(p.label) +
+             "</div><div class=\"preset-sub\">" + esc(p.summary) + "</div></div>" +
+             "<span class=\"stamp" + (is_active ? " in-use" : "") + "\">" +
+             esc(is_active ? in_use : use_this) + "</span></div>";
+    }
+    if (active.empty())
+        s += "<div class=\"pnote\">Current configuration is Custom (modified manually).</div>";
+    return s;
+}
+
+std::string MenuUi::tab_display() {
+    const bool ws = cfg_.port && cfg_.port->widescreen;
+    const bool anam = cfg_.port && cfg_.port->widescreen_anamorphic;
+    const std::string def_lat =
+        (cfg_.port && cfg_.port->default_latency) ? cfg_.port->default_latency : "standard";
+    std::string s;
+    const int scale = std::clamp(draft_.get_int("scale", 2), 1, 8);
+    std::vector<Choice> scales;
+    for (int i = 1; i <= 8; ++i)
+        scales.push_back({std::to_string(i), i == 1 ? std::string("1x (480p)") : std::to_string(i) + "x"});
+    s += row_radio("scale", "Internal Resolution", scales, std::to_string(scale),
+                   "Draws the 3D scene at a multiple of the console's 640\xC3\x97" "480. Higher is "
+                   "sharper and needs a faster GPU.<br/><br/>Now: " +
+                       esc(scale_label(scale, draft_aspect(), anam)) +
+                       (draft_expanded() ? " at 16:9; width follows the window" : ""),
+                   true);
+    s += row_radio("aspect", "Aspect Ratio", {{"original", "Original (4:3)"}, {"expanded", "Expanded"}},
+                   ws && draft_expanded() ? "expanded" : "original",
+                   ws ? "<b>Original (4:3)</b> preserves console framing with pillarbox bars.<br/><br/>"
+                        "<b>Expanded</b> widens the 3D view to fill the window without stretching."
+                      : "This port renders at the original 4:3 aspect ratio.",
+                   true, {true, ws});
+    s += row_radio("fullscreen", "Window Mode", {{"false", "Windowed"}, {"true", "Fullscreen"}},
+                   draft_.get_bool("fullscreen", false) ? "true" : "false",
+                   "Borderless fullscreen on the active display. Alt+Enter toggles anytime.",
+                   true);
+#ifdef _WIN32
+    s += row_radio("latency", "Presentation Latency", {{"standard", "Standard"}, {"low", "Low (DXGI)"}},
+                   draft_.get("latency", def_lat) == "low" ? "low" : "standard",
+                   "<b>Standard</b> presents through the Vulkan swapchain queue.<br/><br/>"
+                   "<b>Low (DXGI)</b> presents via DXGI flip-model on Windows (~13 ms lower latency, "
+                   "also eliminates windowed DWM choppiness).",
+                   false);
+#endif
+    return s;
+}
+
+std::string MenuUi::tab_interface() {
+    std::string s;
+    s += row_onoff("show_fps", "Minimal FPS Badge", draft_.get_bool("show_fps", false),
+                   "Displays a sleek top-left <b>60 FPS</b> pill with zero CPU readback and "
+                   "zero color shifting. Toggle anytime with <b>F10</b>.",
+                   true);
+    if (cfg_.port && cfg_.port->hud.enabled && cfg_.port->hud.allow_edges) {
+        const bool wide = draft_expanded();
+        s += row_radio("hud_layout", "HUD Layout",
+                       {{"center", "Original (4:3)"}, {"edges", "Expanded"}},
+                       draft_.get("hud_layout", "edges") == "center" ? "center" : "edges",
+                       "<b>Original (4:3)</b> keeps HUD inside the centered 4:3 safe area.<br/><br/>"
+                       "<b>Expanded</b> anchors elements to widescreen edges without stretching.",
+                       true, {wide, wide});
+    }
+    if (cfg_.port && cfg_.port->language_option) {
+        const std::string cur = draft_.get("language", "en");
+        const std::string norm =
+            (cur == "jp" || cur == "ja" || cur == "japanese") ? "jp" : "en";
+        s += row_radio("language", "Language",
+                       {{"en", "English"}, {"jp", "Japanese (Original)"}},
+                       norm,
+                       "<b>English</b> applies the built-in clean-room English translation.<br/><br/>"
+                       "<b>Japanese (Original)</b> uses original disc text and UI.",
+                       false);
+    }
+    s += row_button("r-about", "readme", "About", "Read me", kAboutText);
     return s;
 }
 
@@ -758,26 +915,30 @@ std::string MenuUi::tab_general() {
                        false);
     }
     if (cfg_.port && cfg_.port->allow_interpolation) {
-        s += row_radio("fps", "Frame rate", {{"auto", "Auto"}, {"120", "120"}, {"60", "60"}},
+        s += row_radio("fps", "Frame Rate", fps_choices(true),
                        clamp_fps(draft_.get("fps", (cfg_.port && cfg_.port->default_fps)
                                                        ? cfg_.port->default_fps
                                                        : "60"),
                                  true),
-                       "<b>Auto</b> blends an in-between frame between the game's frames on displays "
-                       "of 120 Hz or more.<br/><b>120</b>: always blend.<br/><b>60</b>: only the "
-                       "game's own frames.<br/><br/>The game itself always runs at 60.",
+                       "<b>Native (Recommended)</b> keeps the console's own frames with zero "
+                       "strip flicker.<br/><b>Auto / 120 FPS (Experimental, may flicker)</b> "
+                       "blends intermediate frames on high-Hz panels.",
+                       false);
+    } else {
+        s += row_radio("fps", "Frame Rate", fps_choices(false), "60",
+                       "Runs at the game's native frame pacing with zero forced interpolation "
+                       "artifacts.",
                        false);
     }
-    s += row_radio("frame_timing", "Frame timing",
+    const std::string def_ft =
+        (cfg_.port && cfg_.port->default_frame_timing) ? cfg_.port->default_frame_timing : "display";
+    s += row_radio("frame_timing", "Frame Timing",
                    {{"display", "Match display"}, {"exact", "Exact 59.94 Hz"}},
-                   draft_.get("frame_timing", "display") == "exact" ? "exact" : "display",
-                   "<b>Match display</b> runs the game at your display's rate when it is within "
-                   "half a percent of the Dreamcast's 59.94 Hz (a 60 Hz screen: 0.1 % faster, "
-                   "which nobody can hear or see), so every refresh gets a new frame.<br/><br/>"
-                   "<b>Exact 59.94 Hz</b> keeps the console's timing; a 60 Hz screen then shows "
-                   "one frame twice about every 17 seconds.",
+                   draft_.get("frame_timing", def_ft) == "exact" ? "exact" : "display",
+                   "<b>Match display</b> paces at your monitor's refresh when within 0.5% of "
+                   "59.94 Hz.<br/><br/><b>Exact 59.94 Hz</b> keeps strict console timing "
+                   "(recommended if high-Hz or VRR monitors cause audio crackle).",
                    false);
-    s += row_button("r-about", "readme", "About", "Read me", kAboutText);
     if (cfg_.port && cfg_.port->has_rtc_controls) {
         const auto& hc = dream::host::host_controls();
         const bool seeded = (mode_ == Mode::InGame && hc.rtc_is_seeded && hc.rtc_is_seeded());
@@ -1155,74 +1316,29 @@ bool MenuUi::capture_event(const SDL_Event& ev) {
 }
 
 std::string MenuUi::tab_graphics() {
-    const bool ws = cfg_.port && cfg_.port->widescreen;
-    const bool anam = cfg_.port && cfg_.port->widescreen_anamorphic;
     std::string s;
-    const int scale = std::clamp(draft_.get_int("scale", 2), 1, 8);
-    std::vector<Choice> scales;
-    for (int i = 1; i <= 8; ++i)
-        scales.push_back({std::to_string(i), i == 1 ? std::string("Original") : std::to_string(i) + "x"});
-    s += row_radio("scale", "Resolution", scales, std::to_string(scale),
-                   "Draws the 3D scene at a multiple of the console's 640\xC3\x97" "480. Higher is "
-                   "sharper and needs a faster graphics card.<br/><br/>Now: " +
-                       esc(scale_label(scale, draft_aspect(), anam)) +
-                       (draft_expanded() ? " at 16:9; the width follows the window" : ""),
-                   true);  // live: the render target is rebuilt at the next vblank
-    // As in the N64 recomps: the original 4:3 picture, or the view widened to the window.
-    s += row_radio("aspect", "Aspect ratio", {{"original", "Original"}, {"expanded", "Expanded"}},
-                   ws && draft_expanded() ? "expanded" : "original",
-                   ws ? "<b>Original</b> shows the console's 4:3 picture, with black bars when the "
-                        "window is wider.<br/><br/><b>Expanded</b> widens the game's view to fill "
-                        "the window, whatever its shape, without stretching anything."
-                      : "This port shows the original 4:3 picture only.",
-                   true, {true, ws});
-    s += row_radio("fullscreen", "Window mode", {{"false", "Windowed"}, {"true", "Fullscreen"}},
-                   draft_.get_bool("fullscreen", false) ? "true" : "false",
-                   "Borderless fullscreen on the window's display. Alt+Enter switches at any time.",
-                   true);
-#ifdef _WIN32
-    s += row_radio("latency", "Latency", {{"standard", "Standard"}, {"low", "Low"}},
-                   draft_.get("latency", "standard") == "low" ? "low" : "standard",
-                   "<b>Standard</b> keeps a few frames queued for the screen: perfectly smooth "
-                   "everywhere.<br/><br/><b>Low</b> hands each frame to the screen as directly as "
-                   "Windows allows, about 13 ms sooner. It needs a computer that finishes every "
-                   "frame in time: on a laptop running on battery it falls back to queueing "
-                   "frames, and an occasional frame may repeat.",
-                   false);
-#endif
-    if (cfg_.port && cfg_.port->hud.enabled && cfg_.port->hud.allow_edges) {
-        // With Expanded the HUD is never stretched; this only says where it sits.
-        const bool wide = draft_expanded();
-        s += row_radio("hud_layout", "HUD layout",
-                       {{"center", "Original"}, {"edges", "Expanded"}},
-                       draft_.get("hud_layout", "edges") == "center" ? "center" : "edges",
-                       "How the HUD sits on a widened picture. It always keeps its original "
-                       "proportions.<br/><br/><b>Original</b> keeps the whole HUD in the 4:3 area "
-                       "in the middle of the screen, as the console showed it.<br/><br/><b>Expanded"
-                       "</b> anchors each part to its side: health bars and names to the left and "
-                       "right edges, the timer in the centre, at any width.<br/><br/>Only with the "
-                       "Expanded aspect ratio.",
-                       true, {wide, wide});
-    }
     if (cfg_.port && cfg_.port->outline_thickness_option) {
         const std::string raw = draft_.get("outline_thickness", "1");
         const std::string val = (raw == "2" || raw == "3") ? raw : "1";
-        s += row_radio("outline_thickness", "Outline thickness",
+        s += row_radio("outline_thickness", "Outline Thickness",
                        {{"1", "1x (Stock)"}, {"2", "2x"}, {"3", "3x"}}, val,
                        "Adjusts cel-shaded character ink outline extrusion.<br/><br/>"
                        "<b>1x (Stock)</b> keeps the console's original outline width.<br/>"
                        "<b>2x</b> / <b>3x</b> thicken outlines for high internal resolutions.",
                        true);
     }
-    s += row_onoff("smaa", "SMAA anti-aliasing", draft_.get_bool("smaa", false),
+    s += row_onoff("smaa", "SMAA Anti-Aliasing", draft_.get_bool("smaa", false),
                    "Post-process subpixel morphological anti-aliasing applied to the rendered "
                    "image. Smooths jagged edges with minimal blur and low GPU cost.",
                    true);
-    s += row_onoff("ssao", "Ambient occlusion (SSAO)", draft_.get_bool("ssao", false),
-                   "Screen-space ambient occlusion estimated from the rendered depth buffer. "
-                   "Adds subtle contact shading in creases and corners; moderate GPU cost.",
+    s += row_radio("ssao", "Ambient Occlusion (SSAO)", ssao_choices(),
+                   normalize_ssao(draft_.get("ssao", "off")),
+                   "Screen-space ambient occlusion from the depth buffer. Adds contact shading in "
+                   "creases and corners.<br/><br/><b>Off</b>: zero cost.<br/><b>Light</b>: subtle "
+                   "baseline.<br/><b>Medium</b>: richer depth.<br/><b>High</b>: strong cinematic "
+                   "shading.",
                    true);
-    s += row_onoff("hd_ui_upscale", "HD UI texture upscaling",
+    s += row_onoff("hd_ui_upscale", "HD UI Texture Upscaling",
                    draft_.get_bool("hd_ui_upscale", false),
                    "Upscales crisp 2D UI and HUD textures at runtime so menus and overlays stay "
                    "sharp at high internal resolutions. Increases VRAM usage and initial load "
@@ -1338,6 +1454,10 @@ std::string MenuUi::tab_mods() {
     }
     if (mods.empty())
         s += "<div class=\"pnote\">No mods installed.</div>";
+    if (mode_ == Mode::Pregame)
+        s += row_button("r-installzip", "install-mod-zip", "Install from ZIP", "Choose ZIP",
+                        "Extracts a mod archive (*.zip) safely into<br/>" + esc(u8(mods_dir)) +
+                            " and enables it in your load order.");
     s += row_button("r-openmods", "open-mods", "Open mods folder", "Open",
                     "Opens " + esc(u8(mods_dir)) + " (created if missing). Add each mod as a "
                     "folder there.<br/><br/>" + mod_help);
@@ -1516,7 +1636,11 @@ std::string MenuUi::tab_achievements() {
 
 std::string MenuUi::page_panel() {
     descs_.clear();
-    std::string s = "<div id=\"shade\"></div><div id=\"panel\"><div id=\"ptabs\">";
+    std::string s = "<div id=\"shade\"></div><div id=\"panel\">";
+    std::error_code ec;
+    if (std::filesystem::exists(cfg_.exe_dir / "frontend" / "options_panel.png", ec))
+        s += "<img id=\"panel-bg\" src=\"options_panel.png\"/>";
+    s += "<div id=\"ptabs\">";
     const auto tabs = visible_tabs();
     if (std::find(tabs.begin(), tabs.end(), tab_) == tabs.end())
         tab_ = tabs.empty() ? 0 : tabs.front();
@@ -1524,40 +1648,49 @@ std::string MenuUi::page_panel() {
         s += std::string("<div id=\"tab-") + kTabs[idx][0] + "\" class=\"ptab focusable" +
              (idx == tab_ ? " active" : "") + "\" act=\"tab:" + std::to_string(idx) + "\">" +
              kTabs[idx][1] + "</div>";
-    s += "<div class=\"pspacer\"></div><div id=\"p-quit\" class=\"pquit focusable\" "
-         "act=\"ask-quit\">Quit Game</div><div id=\"p-close\" class=\"pclose focusable\" "
-         "act=\"close\">\xC3\x97</div></div><div id=\"pbody\"" +
-         std::string(tab_ == 1 && ctl_view_ == 0 ? " class=\"wide\"" : "") +
-         "><div id=\"prows\"" + std::string(tab_ == 2 ? " class=\"compact\"" : "") + ">";
+    s += "<div class=\"pspacer\"></div></div><div id=\"pbody\"" +
+         std::string(tab_ == kTabControls && ctl_view_ == 0 ? " class=\"wide\"" : "") +
+         "><div id=\"prows\"" + std::string(tab_ == kTabGraphics || tab_ == kTabDisplay ? " class=\"compact\"" : "") + ">";
     switch (tab_) {
-    case 0: s += tab_general(); break;
-    case 1: s += tab_controls(); break;
-    case 2: s += tab_graphics(); break;
-    case 3: s += tab_sound(); break;
-    case 4: s += tab_mods(); break;
+    case kTabPresets: s += tab_presets(); break;
+    case kTabDisplay: s += tab_display(); break;
+    case kTabGraphics: s += tab_graphics(); break;
+    case kTabInterface: s += tab_interface(); break;
+    case kTabGameplay: s += tab_general(); break;
+    case kTabSound: s += tab_sound(); break;
+    case kTabControls: s += tab_controls(); break;
+    case kTabMods: s += tab_mods(); break;
     default: s += tab_achievements(); break;
     }
-    s += "</div><div id=\"pdesc\"><div id=\"pdesc-title\"></div><div id=\"pdesc-text\"></div><div "
-         "id=\"pdesc-note\"></div></div></div><div id=\"pfoot\"><div id=\"phints\">";
+    s += "</div><div id=\"pdesc\"><div id=\"pdesc-title\"></div><div id=\"pdesc-rule\"></div>"
+         "<div id=\"pdesc-text\"></div><div id=\"pdesc-note\"></div>"
+         "<div id=\"pdesc-stamp\"></div></div>";
+    if (tab_ == kTabControls) {
+        s += "<div id=\"ctl-subtabs\">"
+             "<div id=\"csub-pad\" class=\"csub" + std::string(ctl_device_ == 1 ? " active" : "") +
+             " focusable\" act=\"ctl-subtab:1\">PAD</div>"
+             "<div id=\"csub-kb\" class=\"csub" + std::string(ctl_device_ == 0 ? " active" : "") +
+             " focusable\" act=\"ctl-subtab:0\">KEY</div></div>";
+    }
+    s += "</div><div id=\"pfoot\"><div id=\"phints\">";
     if (!pads_.empty())
-        s += glyph(kGlyphA) + hint("Select") + glyph(kGlyphB) + hint("Close") + glyph(kGlyphLB) +
-             glyph(kGlyphRB) + hint("Tabs");
+        s += glyph(kGlyphA) + hint("Select") + glyph(kGlyphLB) + glyph(kGlyphRB) + hint("Tabs");
     else
-        s += glyph(kGlyphEnter) + hint("Select") + glyph(kGlyphEsc) + hint("Close") +
-             keycap("Q") + keycap("E") + hint("Tabs");
+        s += glyph(kGlyphEnter) + hint("Select") + keycap("Q") + keycap("E") + hint("Tabs");
     s += "</div>";
-    if (tab_ == 1 && ctl_view_ == 1)
+    if (tab_ == kTabControls && ctl_view_ == 1)
         s += controls_footer();
     s += "<div id=\"pending\">";
     if (!toast_.empty())
         s += esc(toast_);
     else if (draft_.any_pending())
-        s += "\xE2\x97\x8F  Not applied yet";
+        s += "\xE2\x97\x8F  Unsaved changes";
     s += "</div>";
     if (tab_has_settings(tab_))
         s += std::string("<div id=\"btn-apply\" class=\"button focusable") +
-             (draft_.any_pending() ? " attention" : "") + "\" act=\"apply\">Apply</div>";
-    s += "</div></div>";
+             (draft_.any_pending() ? " attention" : "") + "\" act=\"save-close\">Save &amp; Close (Enter)</div>";
+    s += "<div id=\"btn-back\" class=\"button secondary focusable\" act=\"close\">"
+         "Back (F1/Esc)</div></div></div>";
     return s;
 }
 
@@ -1570,8 +1703,8 @@ std::string MenuUi::page_modal() const {
                                           : "<div class=\"hashes\">" + modal_.extra + "</div>") +
                     "<div class=\"mbuttons\">";
     if (modal_.confirm_quit)
-        s += "<div id=\"modal-quit\" class=\"button danger focusable\" act=\"exit\">Quit</div>"
-             "<div id=\"modal-cancel\" class=\"button focusable\" act=\"modal-ok\">Cancel</div>";
+        s += "<div id=\"modal-quit\" class=\"button danger focusable\" act=\"exit\">Quit Game</div>"
+             "<div id=\"modal-cancel\" class=\"button focusable\" act=\"modal-ok\">Return</div>";
     else if (modal_.confirm_rtc_reset)
         s += "<div id=\"modal-rtc-yes\" class=\"button danger focusable\" act=\"rtc-reset-ok\">"
              "Reset Clock</div>"
@@ -1597,8 +1730,29 @@ void MenuUi::describe(Rml::Element* e) {
             t->SetInnerRML(it->second.text);
         if (auto* t = doc_->GetElementById("pdesc-note"))
             t->SetInnerRML(mode_ == Mode::InGame && !it->second.live
-                               ? "Takes effect the next time the game starts."
+                               ? "RESTART: Takes effect the next time the game starts."
                                : "");
+        if (auto* st = doc_->GetElementById("pdesc-stamp")) {
+            if (tab_ == kTabPresets && it->first.rfind("preset-", 0) == 0) {
+                const std::string pid = it->first.substr(7);
+                const bool ws = cfg_.port && cfg_.port->widescreen;
+                const bool is_active = detect_active_preset(draft_, ws) == pid;
+                const char* in_use = (cfg_.port && cfg_.port->theme.stamp_in_use)
+                                         ? cfg_.port->theme.stamp_in_use
+                                         : "IN USE";
+                const char* use_this = (cfg_.port && cfg_.port->theme.stamp_use_this)
+                                           ? cfg_.port->theme.stamp_use_this
+                                           : "USE THIS";
+                st->SetInnerRML(std::string("<div class=\"stamp big") +
+                                (is_active ? " in-use" : "") + "\">" +
+                                esc(is_active ? in_use : use_this) + "</div><div class=\"stamp-note\">" +
+                                (is_active ? "This preset is currently active."
+                                           : "Press Enter or click to apply this preset.") +
+                                "</div>");
+            } else {
+                st->SetInnerRML("");
+            }
+        }
         redraw_ = true;
         return;
     }
@@ -1708,6 +1862,8 @@ void MenuUi::adjust(const std::string& key, int step) {
         draft_.set("outline_thickness",
                    cycle({{"1", ""}, {"2", ""}, {"3", ""}},
                          draft_.get("outline_thickness", "1"), step));
+    } else if (key == "ssao") {
+        draft_.set("ssao", cycle(ssao_choices(), normalize_ssao(draft_.get("ssao", "off")), step));
     } else if (key == "language") {
         const std::string cur = draft_.get("language", "en");
         const std::string norm =
@@ -1766,8 +1922,81 @@ void MenuUi::mod_action(const std::string& kind, const std::string& name) {
 void MenuUi::open_folder(const std::filesystem::path& dir) {
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
+#if defined(__linux__)
+    const pid_t pid = fork();
+    if (pid == 0) {
+        const std::string p = u8(dir);
+        execlp("xdg-open", "xdg-open", p.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    if (pid < 0)
+        std::fprintf(stderr, "launcher: cannot fork xdg-open for %s\n", u8(dir).c_str());
+#else
     if (!SDL_OpenURL(file_url(dir).c_str()))
         std::fprintf(stderr, "launcher: cannot open %s: %s\n", u8(dir).c_str(), SDL_GetError());
+#endif
+}
+
+void MenuUi::mod_zip_picked(const std::string& path) {
+    dialog_open_ = false;
+    dirty_ = true;
+    if (path.empty())
+        return;
+    const std::filesystem::path zp = std::filesystem::u8path(path);
+    std::string stem = u8(zp.stem());
+    std::string safe;
+    for (unsigned char c : stem)
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.')
+            safe += static_cast<char>(c);
+    if (safe.empty() || safe == "." || safe == "..")
+        safe = "mod_pack";
+    const auto dest = config_dir_ / "mods" / safe;
+    std::error_code ec;
+    std::filesystem::create_directories(dest, ec);
+    bool ok = false;
+#ifdef _WIN32
+    wchar_t sysdir[MAX_PATH] = {};
+    GetSystemDirectoryW(sysdir, MAX_PATH);
+    std::wstring tar = std::wstring(sysdir) + L"\\tar.exe";
+    std::wstring cmd = L"\"" + tar + L"\" -xf \"" + zp.wstring() + L"\" -C \"" + dest.wstring() + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(tar.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                       nullptr, nullptr, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 30000);
+        DWORD code = 1;
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        ok = (code == 0);
+    }
+#else
+    const pid_t pid = fork();
+    if (pid == 0) {
+        const std::string zs = u8(zp);
+        const std::string ds = u8(dest);
+        execlp("unzip", "unzip", "-o", zs.c_str(), "-d", ds.c_str(), static_cast<char*>(nullptr));
+        execlp("tar", "tar", "-xf", zs.c_str(), "-C", ds.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    if (pid > 0) {
+        int status = 0;
+        waitpid(pid, &status, 0);
+        ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+#endif
+    if (ok) {
+        auto mods = list_mods(config_dir_ / "mods", draft_.get("mods"));
+        for (auto& m : mods)
+            if (m.name == safe)
+                m.enabled = true;
+        draft_.set("mods", mods_setting(mods));
+        toast_ = "Installed mod: " + safe;
+    } else {
+        toast_ = "Failed to extract mod zip";
+    }
+    toast_until_ = SDL_GetTicks() + 3000;
 }
 
 void MenuUi::apply() {
@@ -1782,13 +2011,20 @@ void MenuUi::apply() {
 }
 
 void MenuUi::back() {
-    if (modal_open_) {  // OK on a message, Cancel on the quit question
+    if (modal_open_) {  // OK on a message, Return on the quit question
+        const bool was_quit_only = quit_only_;
         modal_open_ = false;
-        want_focus_ = modal_.confirm_quit && panel_ ? "p-quit" : "l-start";
+        quit_only_ = false;
+        if (was_quit_only && mode_ == Mode::InGame) {
+            if (host_.close_panel)
+                host_.close_panel();
+            return;
+        }
+        want_focus_ = modal_.confirm_quit && panel_ ? "btn-back" : "l-start";
         dirty_ = true;
         return;
     }
-    if (panel_ && tab_ == 1 && ctl_view_ == 1) {
+    if (panel_ && tab_ == kTabControls && ctl_view_ == 1) {
         ctl_view_ = 0;
         want_focus_ = "c-edit-0";
         dirty_ = true;
@@ -1817,6 +2053,40 @@ void MenuUi::run_act(const std::string& act, Rml::Event* ev) {
             dirty_ = true;
             host_.pick_disc();
         }
+    } else if (kind == "install-mod-zip") {
+        if (!dialog_open_ && host_.pick_mod_zip) {
+            dialog_open_ = true;
+            dirty_ = true;
+            host_.pick_mod_zip();
+        }
+    } else if (kind == "toggle-skip-launcher") {
+        const bool next = !draft_.get_bool("skip_launcher", false);
+        draft_.set("skip_launcher", next ? "true" : "false");
+        cfg_.settings->set_bool("skip_launcher", next);
+        cfg_.settings->save();
+        want_focus_ = "l-skip-row";
+        dirty_ = true;
+    } else if (kind == "apply-preset") {
+        const bool ws = cfg_.port && cfg_.port->widescreen;
+        apply_visual_preset(draft_, arg, ws);
+        draft_.apply();
+        if (host_.applied)
+            host_.applied();
+        toast_ = "Preset applied";
+        toast_until_ = SDL_GetTicks() + 2500;
+        want_focus_ = "preset-" + arg;
+        dirty_ = true;
+    } else if (kind == "save-close") {
+        if (draft_.any_pending())
+            apply();
+        close_panel();
+    } else if (kind == "ctl-subtab") {
+        ctl_device_ = (arg == "0") ? 0 : 1;
+        ctl_view_ = 1;
+        if (!bindings_loaded_)
+            load_bindings();
+        want_focus_ = ctl_device_ == 0 ? "csub-kb" : "csub-pad";
+        dirty_ = true;
     } else if (modal_open_ && kind != "exit" && kind != "modal-ok") {
         return;  // a dialog is up: only its own buttons act
     } else if (kind == "panel") {
@@ -2528,7 +2798,7 @@ void MenuUi::tick() {
         if (now - last_live_poll_ms_ >= 50) {
             last_live_poll_ms_ = now;
             const auto& hc = dream::host::host_controls();
-            if (tab_ == 0 && cfg_.port && cfg_.port->has_rtc_controls && hc.rtc_seconds) {
+            if (tab_ == kTabGameplay && cfg_.port && cfg_.port->has_rtc_controls && hc.rtc_seconds) {
                 const std::uint32_t sec = hc.rtc_seconds();
                 if (sec != rtc_shown_sec_) {
                     rtc_shown_sec_ = sec;
@@ -2539,7 +2809,7 @@ void MenuUi::tick() {
                     redraw_ = true;
                 }
             }
-            if (tab_ == 3 && cfg_.port && cfg_.port->has_microphone && hc.mic_level) {
+            if (tab_ == kTabSound && cfg_.port && cfg_.port->has_microphone && hc.mic_level) {
                 const float lvl = std::clamp(hc.mic_level(), 0.0f, 1.0f);
                 const int step = static_cast<int>(lvl * 20.0f + 0.5f);
                 if (step != mic_meter_step_) {
@@ -2600,6 +2870,8 @@ bool MenuUi::script_event(const std::string& k, SDL_Event& e) {
                              : k == "esc"   ? SDLK_ESCAPE
                              : k == "f1"    ? SDLK_F1
                              : k == "f2"    ? SDLK_F2
+                             : k == "f3"    ? SDLK_F3
+                             : k == "f10"   ? SDLK_F10
                              : k == "s"     ? SDLK_S
                              : k == "p"     ? SDLK_P
                              : k == "tab"   ? SDLK_TAB

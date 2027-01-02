@@ -40,6 +40,7 @@ public:
 struct DialogResult {
     std::mutex m;
     bool ready = false;
+    bool is_mod_zip = false;
     std::string path;  // empty: cancelled
 };
 
@@ -47,6 +48,15 @@ void SDLCALL dialog_done(void* user, const char* const* files, int /*filter*/) {
     auto* r = static_cast<DialogResult*>(user);
     std::lock_guard<std::mutex> lock(r->m);
     r->ready = true;
+    r->is_mod_zip = false;
+    r->path = (files && files[0]) ? files[0] : "";
+}
+
+void SDLCALL mod_dialog_done(void* user, const char* const* files, int /*filter*/) {
+    auto* r = static_cast<DialogResult*>(user);
+    std::lock_guard<std::mutex> lock(r->m);
+    r->ready = true;
+    r->is_mod_zip = true;
     r->path = (files && files[0]) ? files[0] : "";
 }
 
@@ -122,6 +132,7 @@ public:
         UiConfig cfg{ctx_.settings, ctx_.port, ctx_.config, ctx_.exe_dir, ctx_.version};
         UiHost host;
         host.pick_disc = [this] { pick_disc(); };
+        host.pick_mod_zip = [this] { pick_mod_zip(); };
         host.start = [this] {
             std::printf("launcher: start game\n");
             outcome_ = Outcome::Start;
@@ -181,6 +192,12 @@ public:
                                start.empty() ? nullptr : start.c_str(), false);
     }
 
+    void pick_mod_zip() {
+        static const SDL_DialogFileFilter filters[] = {{"Mod archives (*.zip)", "zip"},
+                                                       {"All files", "*"}};
+        SDL_ShowOpenFileDialog(mod_dialog_done, &dialog_, window_, filters, 2, nullptr, false);
+    }
+
     bool map_mouse(float wx, float wy, float& cx, float& cy) const {
         const float d = SDL_GetWindowPixelDensity(window_);
         cx = wx * d;
@@ -194,6 +211,10 @@ public:
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
             outcome_ = Outcome::Quit;
             done_ = true;
+            return;
+        case SDL_EVENT_DROP_FILE:
+            if (ev.drop.data && *ev.drop.data)
+                ui_->disc_picked(ev.drop.data);
             return;
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
             context_->SetDimensions(Rml::Vector2i(ev.window.data1, ev.window.data2));
@@ -296,16 +317,22 @@ public:
             }
             std::string picked;
             bool got = false;
+            bool is_zip = false;
             {
                 std::lock_guard<std::mutex> lock(dialog_.m);
                 if (dialog_.ready) {
                     got = true;
+                    is_zip = dialog_.is_mod_zip;
                     picked = dialog_.path;
                     dialog_.ready = false;
                 }
             }
-            if (got)
-                ui_->disc_picked(picked);
+            if (got) {
+                if (is_zip)
+                    ui_->mod_zip_picked(picked);
+                else
+                    ui_->disc_picked(picked);
+            }
             ra::on_idle();
             ui_->tick();
             const bool want_text = ui_->wants_text_input();

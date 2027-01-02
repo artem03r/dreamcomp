@@ -8,7 +8,9 @@ layout(push_constant) uniform Push {
     vec2 inv_full_size;
     vec2 inv_half_size;
     float bg_depth;
-    float pad;
+    float intensity;
+    float min_ao;
+    float radius_scale;
 }
 push;
 
@@ -18,8 +20,6 @@ layout(location = 0) out float o_ao;
 
 const float kTanHalfFov = 0.57735;
 const float kInvWMin = 0.00015;
-const float kIntensity = 1.30;
-const float kMinAo = 0.48;
 const float kHorizonBias = 0.16;
 const float kNormalBias = 0.0014;
 
@@ -101,7 +101,7 @@ void main() {
     const vec3 p_origin = p + n * (kNormalBias * lin_z);
 
     // World-scale-invariant sampling radius clamped to a comfortable screen-space band.
-    const float r_px = clamp(0.0165 * push.full_size.y, 8.0, 36.0);
+    const float r_px = clamp(0.0165 * push.full_size.y * push.radius_scale, 8.0, 48.0);
     const float r_world = (r_px / max(push.full_size.y, 1.0)) * 2.0 * kTanHalfFov * lin_z;
     const float range_denom = max(r_world * 1.25, 1e-5);
     const float aspect = push.full_size.x / max(push.full_size.y, 1.0);
@@ -154,5 +154,5 @@ void main() {
         occ += angle_w * range_w;
     }
 
-    o_ao = clamp(1.0 - (occ / 12.0) * kIntensity, kMinAo, 1.0);
+    o_ao = clamp(1.0 - (occ / 12.0) * push.intensity, push.min_ao, 1.0);
 }

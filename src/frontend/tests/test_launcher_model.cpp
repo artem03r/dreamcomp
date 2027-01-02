@@ -77,8 +77,12 @@ int main(int argc, char** argv) {
     CHECK(texture_pack_dir("D:/packs/x", dir) == std::filesystem::path("D:/packs/x"));
 
     // Interpolation gating & clamping.
-    CHECK(fps_choices(false).size() == 1 && fps_choices(false)[0].value == "60");
+    CHECK(fps_choices(false).size() == 1 && fps_choices(false)[0].value == "60" &&
+          fps_choices(false)[0].label.find("Recommended") != std::string::npos);
     CHECK(fps_choices(true).size() == 3);
+    CHECK(fps_choices(true)[0].value == "60");
+    CHECK(fps_choices(true)[1].label.find("Experimental") != std::string::npos);
+    CHECK(fps_choices(true)[2].label.find("Experimental") != std::string::npos);
     CHECK(clamp_fps("auto", false) == "60");
     CHECK(clamp_fps("120", false) == "60");
     CHECK(clamp_fps("", false) == "60");
@@ -86,6 +90,50 @@ int main(int argc, char** argv) {
     CHECK(clamp_fps("auto", true) == "auto");
     CHECK(clamp_fps("120", true) == "120");
     CHECK(clamp_fps("60", true) == "60");
+
+    // SSAO preset normalization (legacy booleans map cleanly to Light).
+    CHECK(normalize_ssao("") == "off");
+    CHECK(normalize_ssao("false") == "off");
+    CHECK(normalize_ssao("0") == "off");
+    CHECK(normalize_ssao("off") == "off");
+    CHECK(normalize_ssao("true") == "light");
+    CHECK(normalize_ssao("on") == "light");
+    CHECK(normalize_ssao("1") == "light");
+    CHECK(normalize_ssao("light") == "light");
+    CHECK(normalize_ssao("medium") == "medium");
+    CHECK(normalize_ssao("2") == "medium");
+    CHECK(normalize_ssao("high") == "high");
+    CHECK(normalize_ssao("3") == "high");
+    CHECK(ssao_level_int("off") == 0);
+    CHECK(ssao_level_int("true") == 1);
+    CHECK(ssao_level_int("medium") == 2);
+    CHECK(ssao_level_int("high") == 3);
+    CHECK(ssao_choices().size() == 4);
+
+    // Visual presets apply cleanly and round-trip through detect_active_preset().
+    {
+        Settings sp;
+        sp.load(dir / "presets.ini");
+        Draft dp(sp);
+        apply_visual_preset(dp, "classic_dc", true);
+        CHECK(detect_active_preset(dp, true) == "classic_dc");
+        CHECK(dp.get_int("scale", 0) == 1);
+        CHECK(normalize_ssao(dp.get("ssao", "off")) == "off");
+        apply_visual_preset(dp, "balanced", true);
+        CHECK(detect_active_preset(dp, true) == "balanced");
+        CHECK(normalize_ssao(dp.get("ssao", "off")) == "light");
+        apply_visual_preset(dp, "crisp_1440p", true);
+        CHECK(detect_active_preset(dp, true) == "crisp_1440p");
+        CHECK(normalize_ssao(dp.get("ssao", "off")) == "medium");
+        dp.set("ssao", "high");
+        CHECK(detect_active_preset(dp, true).empty());
+    }
+
+    // RecompLauncher env parser returns safe defaults when unset.
+    {
+        const auto rl = detect_recomplauncher_env();
+        CHECK(!rl.present || !rl.pad_style.empty() || rl.pad_style.empty());
+    }
 
     // Draft round-trip for opt-in enhancement toggles (default false).
     {

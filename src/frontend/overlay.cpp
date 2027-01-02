@@ -121,7 +121,7 @@ struct Overlay::Impl {
     std::vector<std::function<void()>> guest_actions;  // run on the game thread
     DrawMode want;
     Image front;
-    bool want_open = false, want_hud = false, stop = false;
+    bool want_open = false, want_hud = false, want_quit = false, stop = false;
     std::uint64_t vblank_frame = 0;
     bool shot_pending = false;
     std::string pending_shot;
@@ -279,20 +279,23 @@ struct Overlay::Impl {
                 break;
             std::deque<SDL_Event> evs;
             evs.swap(events);
-            const bool do_open = want_open, do_hud = want_hud;
-            want_open = want_hud = false;
+            const bool do_open = want_open, do_hud = want_hud, do_quit = want_quit;
+            want_open = want_hud = want_quit = false;
             const DrawMode mode = want;
             const std::uint64_t frame = vblank_frame;
             lock.unlock();
             if (do_hud)
                 open_hud(hud_list.load());
-            work(evs, do_open, mode, frame);
+            work(evs, do_open, do_quit, mode, frame);
             lock.lock();
         }
     }
 
-    void work(std::deque<SDL_Event>& evs, bool do_open, const DrawMode& mode, std::uint64_t frame) {
-        if (do_open)
+    void work(std::deque<SDL_Event>& evs, bool do_open, bool do_quit, const DrawMode& mode,
+              std::uint64_t frame) {
+        if (do_quit)
+            open_quit();
+        else if (do_open)
             open_menu();
         if (!script_started && !script.empty() && frame >= script_frame && frame > 0) {
             script_started = true;
@@ -498,6 +501,26 @@ struct Overlay::Impl {
         need_render = true;
         laid_out = DrawMode{};
         std::printf("overlay: HUD editor open\n");
+    }
+
+    void open_quit() {
+        if (!init()) {
+            open = false;
+            post([] {
+                if (dream::host::host_controls().quit)
+                    dream::host::host_controls().quit();
+            });
+            return;
+        }
+        need_render = true;
+        laid_out = DrawMode{};
+        if (context) {
+            if (Rml::ElementDocument* doc = context->GetDocument(0))
+                doc->SetClass("toast-only", false);
+        }
+        ui->set_visible(true);
+        ui->open_quit_modal();
+        std::printf("overlay: quit modal open\n");
     }
 
     void open_menu() {
@@ -770,12 +793,15 @@ struct Overlay::Impl {
             if (!f1 && !esc && !select)
                 return false;
             std::printf("overlay: opened by %s\n",
-                        f1 ? "F1" : (esc ? "Escape" : "a pad's Select/Back"));
+                        f1 ? "F1" : (esc ? "Escape (Quit modal)" : "a pad's Select/Back"));
             open = true;  // the game's input stops at once; the first image follows
             shown = Image{};  // never show the panel as it was when last closed
             {
                 std::lock_guard<std::mutex> lock(q);
-                want_open = true;
+                if (esc)
+                    want_quit = true;
+                else
+                    want_open = true;
                 events.clear();
             }
             cv.notify_one();

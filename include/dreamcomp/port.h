@@ -29,6 +29,15 @@ namespace dreamcomp {
 
 class Settings;
 
+struct UiThemeSpec {
+    const char* landing_card_title = nullptr;  // e.g. "FIELD LEDGER"
+    const char* build_card_title = nullptr;    // e.g. "BERSERK BUILD LEDGER"
+    const char* font_family = nullptr;         // optional CSS font-family override
+    const char* accent_hex = nullptr;          // primary stamp/underline accent
+    const char* stamp_in_use = "IN USE";
+    const char* stamp_use_this = "USE THIS";
+};
+
 struct PortInfo {
     const char* id = nullptr;     // settings folder name, e.g. "soulcalibur"
     const char* title = nullptr;  // shown in the window title and menus
@@ -45,6 +54,9 @@ struct PortInfo {
     bool language_option = false;  // true to expose Language (English / Japanese) selector in General
     bool allow_interpolation = false;       // true to expose frame-rate interpolation (Auto/120/60) in UI
     const char* default_fps = "60";         // default "fps" setting ("auto", "120", or "60")
+    const char* default_frame_timing = "display";  // "display" or "exact" (59.94 Hz)
+    const char* default_latency = "standard";      // "standard" or "low" (DXGI on Windows)
+    UiThemeSpec theme;                      // optional per-game diegetic theme metadata
 
     // Widescreen. Called every vblank on the guest thread with the target aspect ratio (4/3 means
     // off: restore the original), so it can re-assert values the game recomputes. `anamorphic`

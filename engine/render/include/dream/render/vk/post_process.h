@@ -31,8 +31,12 @@ public:
 
     void set_smaa(bool on) noexcept { smaa_enabled_ = on; }
     bool smaa_enabled() const noexcept { return smaa_enabled_; }
-    void set_ssao(bool on) noexcept { ssao_enabled_ = on; }
-    bool ssao_enabled() const noexcept { return ssao_enabled_; }
+    void set_ssao(bool on) noexcept { ssao_level_ = on ? 1 : 0; }
+    void set_ssao_level(int level) noexcept {
+        ssao_level_ = level < 0 ? 0 : (level > 3 ? 3 : level);
+    }
+    int ssao_level() const noexcept { return ssao_level_; }
+    bool ssao_enabled() const noexcept { return ssao_level_ > 0; }
 
     // Total device-local image memory allocated for active SMAA/SSAO targets and LUTs.
     std::uint64_t vram_bytes() const noexcept { return vram_bytes_; }
@@ -94,7 +98,7 @@ private:
     Context* ctx_ = nullptr;
     VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
     bool smaa_enabled_ = false;
-    bool ssao_enabled_ = false;
+    int ssao_level_ = 0;  // 0=off, 1=light, 2=medium, 3=high
     std::uint64_t vram_bytes_ = 0;
 
     // Shared samplers.
